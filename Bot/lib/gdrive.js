@@ -6,6 +6,14 @@ import { getCachedFolderId, setCachedFolderId } from './db.js';
 let driveClient = null;
 
 /**
+ * True when Google Drive credentials were found and the client is live
+ * (false means mock mode: uploads return fake ids and nothing reaches Drive).
+ */
+export function isDriveConnected() {
+  return driveClient !== null;
+}
+
+/**
  * Initialize Google Drive Client using OAuth 2.0 or Service Account Credentials
  */
 export function initGoogleDrive() {
@@ -82,7 +90,7 @@ export async function getOrCreateFolder(folderKey, folderName, parentId = null) 
     };
 
     const folderRes = await driveClient.files.create({
-      resource: fileMetadata,
+      requestBody: fileMetadata,
       fields: 'id'
     });
 

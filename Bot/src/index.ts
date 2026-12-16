@@ -408,3 +408,18 @@ export class App extends DurableObject {
     return this.app.fetch(request);
   }
 }
+
+// Worker front door: /api/* is handled by the App Durable Object (single
+// instance, idFromName("archiver")); every other path is a static asset from
+// ./public (see wrangler.json). Without this default export the App class is
+// never reachable and the Worker fails to deploy.
+export default {
+  async fetch(request: Request, env: any): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      const id = env.ARCHIVER.idFromName("archiver");
+      return env.ARCHIVER.get(id).fetch(request);
+    }
+    return env.ASSETS.fetch(request);
+  }
+};
