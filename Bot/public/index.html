@@ -1,0 +1,1545 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Telegram Automatic File Archiver to Google Drive</title>
+  
+  <!-- Inter & JetBrains Mono Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50:  '#EEF0FB',
+              100: '#DDE0F7',
+              200: '#B9C0EF',
+              500: '#7B85DC',
+              600: '#5E6AD2',
+              700: '#4A56C0',
+              800: '#3A45A8',
+              900: '#2A3284',
+            },
+            neutral: {
+              0:   '#FFFFFF',
+              50:  '#F8FAFC',
+              100: '#F1F5F9',
+              200: '#E2E8F0',
+              300: '#CBD5E1',
+              400: '#94A3B8',
+              500: '#64748B',
+              600: '#475569',
+              700: '#334155',
+              800: '#1E293B',
+              900: '#0F172A',
+              950: '#020617',
+            }
+          },
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'monospace']
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      font-feature-settings: "cv11" 1, "ss01" 1;
+      -webkit-font-smoothing: antialiased;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    /* Custom Scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #CBD5E1;
+      border-radius: 3px;
+    }
+    .dark ::-webkit-scrollbar-thumb {
+      background: #334155;
+    }
+  </style>
+
+  <!-- Import Map for React 18 & Lucide Icons -->
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@18.3.1",
+      "react/jsx-runtime": "https://esm.sh/react@18.3.1/jsx-runtime",
+      "react-dom": "https://esm.sh/react-dom@18.3.1",
+      "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+      "lucide-react": "https://esm.sh/lucide-react@0.400.0?external=react,react-dom"
+    }
+  }
+  </script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans selection:bg-indigo-500 selection:text-white">
+  <div id="root" class="h-full"></div>
+
+  <script type="text/babel" data-type="module" data-presets="react">
+    import React, { useState, useEffect, useRef } from "react";
+    import { createRoot } from "react-dom/client";
+    import {
+      ShieldCheck,
+      ShieldAlert,
+      FolderGit2,
+      HardDrive,
+      MessageSquare,
+      Users,
+      FileText,
+      Activity,
+      Terminal,
+      Settings,
+      Play,
+      RotateCw,
+      Search,
+      Filter,
+      ExternalLink,
+      Plus,
+      Check,
+      X,
+      Lock,
+      CheckCircle2,
+      AlertTriangle,
+      Info,
+      Download,
+      File,
+      Image as ImageIcon,
+      Video as VideoIcon,
+      Music,
+      FileCode,
+      ChevronRight,
+      HelpCircle,
+      Copy,
+      Server,
+      Trash2
+    } from "lucide-react";
+
+    // Utility for classNames
+    function cn(...classes) {
+      return classes.filter(Boolean).join(" ");
+    }
+
+    // Format Bytes
+    function formatBytes(bytes) {
+      if (!bytes || bytes === 0) return "0 B";
+      const k = 1024;
+      const sizes = ["B", "KB", "MB", "GB", "TB"];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
+    }
+
+    // App Main Component
+    function App() {
+      const [activeTab, setActiveTab] = useState("overview"); // overview, chats, files, simulator, console, logs, docs
+      const [status, setStatus] = useState(null);
+      const [chats, setChats] = useState([]);
+      const [files, setFiles] = useState([]);
+      const [logs, setLogs] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [toast, setToast] = useState(null);
+      const [darkMode, setDarkMode] = useState(false);
+
+      const showToast = (msg, type = "success") => {
+        setToast({ msg, type });
+        setTimeout(() => setToast(null), 4000);
+      };
+
+      // Toggle dark mode
+      useEffect(() => {
+        if (darkMode) {
+          document.documentElement.classList.add("dark");
+        } else {
+          document.documentElement.classList.remove("dark");
+        }
+      }, [darkMode]);
+
+      const fetchData = async () => {
+        try {
+          const [stRes, chRes, flRes, lgRes] = await Promise.all([
+            fetch("./api/status").then(r => r.json()),
+            fetch("./api/chats").then(r => r.json()),
+            fetch("./api/files").then(r => r.json()),
+            fetch("./api/logs").then(r => r.json())
+          ]);
+
+          if (stRes.ok) setStatus(stRes);
+          if (chRes.ok) setChats(chRes.chats);
+          if (flRes.ok) setFiles(flRes.files);
+          if (lgRes.ok) setLogs(lgRes.logs);
+        } catch (err) {
+          console.error("Failed fetching status data", err);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      useEffect(() => {
+        fetchData();
+        const interval = setInterval(fetchData, 8000);
+        return () => clearInterval(interval);
+      }, []);
+
+      const toggleChatMonitoring = async (chatId, currentStatus) => {
+        try {
+          const res = await fetch("./api/chats/toggle", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chatId, isMonitored: !currentStatus })
+          }).then(r => r.json());
+
+          if (res.ok) {
+            showToast(`Monitoring ${!currentStatus ? 'ENABLED' : 'DISABLED'} for chat ${chatId}`);
+            fetchData();
+          }
+        } catch (e) {
+          showToast("Failed to toggle chat state", "error");
+        }
+      };
+
+      return (
+        <div className="h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+          {/* Top Header */}
+          <header className="h-13 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 flex items-center justify-between shrink-0 shadow-xs z-10">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold shadow-xs">
+                <FolderGit2 className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h1 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                    Telegram File Archiver
+                  </h1>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5 animate-pulse"></span>
+                    MTProto Live Stream
+                  </span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
+                    <Lock className="w-3 h-3 mr-1" />
+                    Whitelist Mode (OFF by Default)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setDarkMode(!darkMode)}
+                className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 transition-colors"
+                title="Toggle Theme"
+              >
+                {darkMode ? "☀️" : "🌙"}
+              </button>
+
+              <button
+                onClick={fetchData}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <RotateCw className="w-3.5 h-3.5 text-slate-500" />
+                Refresh
+              </button>
+
+              <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800"></div>
+
+              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <span className="inline-block w-2 h-2 rounded-full bg-emerald-500"></span>
+                <span>GDrive Sync Healthy</span>
+              </div>
+            </div>
+          </header>
+
+          {/* Main Layout Container */}
+          <div className="flex-1 flex overflow-hidden">
+            {/* Navigation Sidebar */}
+            <aside className="w-60 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex flex-col shrink-0">
+              <div className="p-3 text-[11px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                Management Surface
+              </div>
+              <nav className="flex-1 space-y-0.5 px-2">
+                <NavItem
+                  icon={<Activity className="w-4 h-4" />}
+                  label="Overview Dashboard"
+                  active={activeTab === "overview"}
+                  onClick={() => setActiveTab("overview")}
+                />
+                <NavItem
+                  icon={<ShieldCheck className="w-4 h-4" />}
+                  label="Whitelist & Chats"
+                  badge={status?.activeChatsCount ? `${status.activeChatsCount} Monitored` : null}
+                  active={activeTab === "chats"}
+                  onClick={() => setActiveTab("chats")}
+                />
+                <NavItem
+                  icon={<HardDrive className="w-4 h-4" />}
+                  label="Google Drive Vault"
+                  badge={status?.totalArchivedFiles ? `${status.totalArchivedFiles}` : null}
+                  active={activeTab === "files"}
+                  onClick={() => setActiveTab("files")}
+                />
+                <NavItem
+                  icon={<Play className="w-4 h-4" />}
+                  label="Archiver Workflow Engine"
+                  active={activeTab === "simulator"}
+                  onClick={() => setActiveTab("simulator")}
+                />
+                <NavItem
+                  icon={<Terminal className="w-4 h-4" />}
+                  label="Telegram Management CLI"
+                  active={activeTab === "console"}
+                  onClick={() => setActiveTab("console")}
+                />
+
+                <div className="pt-4 p-3 text-[11px] font-semibold text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                  System & Setup
+                </div>
+                <NavItem
+                  icon={<FileText className="w-4 h-4" />}
+                  label="System Logs"
+                  badge={logs?.length ? `${logs.length}` : null}
+                  active={activeTab === "logs"}
+                  onClick={() => setActiveTab("logs")}
+                />
+                <NavItem
+                  icon={<Server className="w-4 h-4" />}
+                  label="Deploy & Setup Docs"
+                  active={activeTab === "docs"}
+                  onClick={() => setActiveTab("docs")}
+                />
+              </nav>
+
+              {/* Sidebar Footer Info */}
+              <div className="p-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 bg-white/50 dark:bg-slate-900/40">
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                  <span>GramJS MTProto</span>
+                  <span className="text-emerald-600 font-mono">v2.26.0</span>
+                </div>
+                <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                  User Account DM & Group File Archiver
+                </p>
+              </div>
+            </aside>
+
+            {/* Content Viewport */}
+            <main className="flex-1 overflow-y-auto p-6 bg-white dark:bg-slate-950">
+              {toast && (
+                <div className={cn(
+                  "fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-xl text-sm font-medium border transition-all animate-bounce",
+                  toast.type === "error"
+                    ? "bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950 dark:text-rose-200 dark:border-rose-800"
+                    : "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-800"
+                )}>
+                  {toast.type === "error" ? <AlertTriangle className="w-4 h-4 text-rose-500" /> : <CheckCircle2 className="w-4 h-4 text-emerald-500" />}
+                  <span>{toast.msg}</span>
+                </div>
+              )}
+
+              {activeTab === "overview" && (
+                <OverviewTab status={status} chats={chats} files={files} logs={logs} onNavigate={setActiveTab} toggleChat={toggleChatMonitoring} />
+              )}
+
+              {activeTab === "chats" && (
+                <ChatsTab chats={chats} onToggle={toggleChatMonitoring} onRefresh={fetchData} showToast={showToast} />
+              )}
+
+              {activeTab === "files" && (
+                <FilesTab files={files} />
+              )}
+
+              {activeTab === "simulator" && (
+                <SimulatorTab chats={chats} onRefresh={fetchData} showToast={showToast} />
+              )}
+
+              {activeTab === "console" && (
+                <ConsoleTab showToast={showToast} onRefresh={fetchData} />
+              )}
+
+              {activeTab === "logs" && (
+                <LogsTab logs={logs} />
+              )}
+
+              {activeTab === "docs" && (
+                <DocsTab />
+              )}
+            </main>
+          </div>
+        </div>
+      );
+    }
+
+    // Sidebar Nav Item Helper
+    function NavItem({ icon, label, badge, active, onClick }) {
+      return (
+        <button
+          onClick={onClick}
+          className={cn(
+            "w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left",
+            active
+              ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 font-semibold"
+              : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+          )}
+        >
+          <span className={cn(active ? "text-indigo-600 dark:text-indigo-400" : "text-slate-400")}>
+            {icon}
+          </span>
+          <span className="flex-1 truncate">{label}</span>
+          {badge && (
+            <span className={cn(
+              "px-1.5 py-0.5 rounded text-[10px] font-mono font-medium",
+              active
+                ? "bg-indigo-200 dark:bg-indigo-800 text-indigo-900 dark:text-indigo-100"
+                : "bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400"
+            )}>
+              {badge}
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    // 1. Overview Tab
+    function OverviewTab({ status, chats, files, logs, onNavigate, toggleChat }) {
+      const monitoredChats = chats.filter(c => c.is_monitored);
+
+      return (
+        <div className="max-w-6xl space-y-6">
+          {/* Header Banner */}
+          <div className="flex items-start justify-between">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                System Overview & Control Panel
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Automated Telegram MTProto user-inbox listener & Google Drive archiver with explicit chat whitelisting.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => onNavigate("simulator")}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors"
+              >
+                <Play className="w-3.5 h-3.5" />
+                Simulate Incoming File
+              </button>
+            </div>
+          </div>
+
+          {/* Metric KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-medium uppercase tracking-wider">Selective Monitoring</span>
+                <ShieldCheck className="w-4 h-4 text-emerald-500" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                  {status?.activeChatsCount || 0}
+                </span>
+                <span className="text-xs text-slate-500">/ {status?.totalChatsCount || 0} chats</span>
+              </div>
+              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 flex items-center gap-1">
+                <Check className="w-3 h-3" /> Default Policy: Whitelist Enabled
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-medium uppercase tracking-wider">Archived Files</span>
+                <HardDrive className="w-4 h-4 text-indigo-500" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                  {status?.totalArchivedFiles || 0}
+                </span>
+                <span className="text-xs text-slate-500">files saved</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                Total Storage: <strong className="text-slate-700 dark:text-slate-300">{formatBytes(status?.totalArchivedBytes || 0)}</strong>
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-medium uppercase tracking-wider">MTProto Inbox Stream</span>
+                <MessageSquare className="w-4 h-4 text-blue-500" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+                  User Account
+                </span>
+              </div>
+              <p className="text-[11px] text-blue-600 dark:text-blue-400 mt-1">
+                Monitors DMs & Group Messages
+              </p>
+            </div>
+
+            <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-medium uppercase tracking-wider">Upload Reliability</span>
+                <Activity className="w-4 h-4 text-emerald-500" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+                  100%
+                </span>
+                <span className="text-xs text-slate-500">Success Rate</span>
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                {status?.failedUploadsCount || 0} failed uploads recorded
+              </p>
+            </div>
+          </div>
+
+          {/* Selective Monitoring Whitelist Section */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                  Currently Authorized Whitelist Chats ({monitoredChats.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Only incoming files from these explicitly enabled private chats or groups are downloaded and archived to Google Drive.
+                </p>
+              </div>
+              <button
+                onClick={() => onNavigate("chats")}
+                className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+              >
+                Manage All Chats & Groups <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {monitoredChats.map(c => (
+                <div key={c.chat_id} className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 flex items-center justify-between">
+                  <div className="min-w-0 flex-1 pr-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {c.title_or_name}
+                      </span>
+                      <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                        {c.chat_type}
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                      ID: {c.chat_id} {c.username ? `@${c.username}` : ""}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => toggleChat(c.chat_id, true)}
+                    className="px-2 py-1 text-[11px] font-medium rounded text-rose-700 bg-rose-50 dark:bg-rose-950/60 dark:text-rose-300 hover:bg-rose-100 border border-rose-200 dark:border-rose-800 shrink-0"
+                  >
+                    Unmonitor
+                  </button>
+                </div>
+              ))}
+              {monitoredChats.length === 0 && (
+                <div className="col-span-full py-6 text-center text-xs text-slate-500">
+                  No chats currently monitored. Use the Whitelist & Chats tab to enable monitoring for private chats or groups.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Recent Archived Files Table Preview */}
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-indigo-500" />
+                  Recent Google Drive File Uploads
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Latest files classified and archived automatically with directory path mapping.
+                </p>
+              </div>
+              <button
+                onClick={() => onNavigate("files")}
+                className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+              >
+                View Full Google Drive Vault <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">Filename</th>
+                    <th className="px-3 py-2 font-medium">Category</th>
+                    <th className="px-3 py-2 font-medium">Sender</th>
+                    <th className="px-3 py-2 font-medium">Target Google Drive Path</th>
+                    <th className="px-3 py-2 font-medium">Size</th>
+                    <th className="px-3 py-2 font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {files.slice(0, 5).map(f => (
+                    <tr key={f.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+                      <td className="px-3 py-2.5 font-medium text-slate-900 dark:text-slate-100 max-w-[200px] truncate">
+                        {f.original_filename}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <CategoryBadge category={f.category} />
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">
+                        {f.sender_name} <span className="font-mono text-[10px] text-slate-400">({f.sender_id})</span>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 dark:text-slate-400 max-w-[260px] truncate">
+                        {f.gdrive_folder_path}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {formatBytes(f.file_size)}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <a
+                          href={f.gdrive_web_link || "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                        >
+                          View <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                  {files.length === 0 && (
+                    <tr>
+                      <td colSpan="6" className="py-8 text-center text-slate-500">
+                        No files archived yet. Trigger a simulated file upload to see the workflow in action.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // Category Badge Component
+    function CategoryBadge({ category }) {
+      const cats = {
+        Documents: "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200 dark:border-blue-800",
+        Images: "bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200 dark:border-purple-800",
+        Videos: "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800",
+        Audio: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800",
+        Other: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+      };
+
+      const style = cats[category] || cats.Other;
+      return (
+        <span className={cn("px-2 py-0.5 rounded text-[10px] font-medium border", style)}>
+          {category}
+        </span>
+      );
+    }
+
+    // 2. Whitelist & Chats Tab
+    function ChatsTab({ chats, onToggle, onRefresh, showToast }) {
+      const [filter, setFilter] = useState("all"); // all, monitored, unmonitored, private, group
+      const [search, setSearch] = useState("");
+      const [newChatId, setNewChatId] = useState("");
+      const [newChatName, setNewChatName] = useState("");
+      const [newChatType, setNewChatType] = useState("user");
+      const [showAddModal, setShowAddModal] = useState(false);
+
+      const filteredChats = chats.filter(c => {
+        if (filter === "monitored" && !c.is_monitored) return false;
+        if (filter === "unmonitored" && c.is_monitored) return false;
+        if (filter === "private" && c.chat_type !== "user") return false;
+        if (filter === "group" && c.chat_type !== "group") return false;
+        if (search) {
+          const q = search.toLowerCase();
+          return c.title_or_name.toLowerCase().includes(q) ||
+                 c.chat_id.toLowerCase().includes(q) ||
+                 (c.username && c.username.toLowerCase().includes(q));
+        }
+        return true;
+      });
+
+      const handleAddChat = async (e) => {
+        e.preventDefault();
+        if (!newChatId || !newChatName) return;
+
+        try {
+          const res = await fetch("./api/chats/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chatId: newChatId,
+              titleOrName: newChatName,
+              chatType: newChatType,
+              isMonitored: true
+            })
+          }).then(r => r.json());
+
+          if (res.ok) {
+            showToast(`Added and monitored chat ${newChatName}`);
+            setNewChatId("");
+            setNewChatName("");
+            setShowAddModal(false);
+            onRefresh();
+          }
+        } catch (e) {
+          showToast("Failed adding chat", "error");
+        }
+      };
+
+      return (
+        <div className="max-w-6xl space-y-6">
+          <div className="flex items-start justify-between">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                Selective Chat Whitelist Manager
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                Requirement #11 Rule: <strong>Default behavior is OFF</strong>. Only explicitly enabled chats will trigger Google Drive file downloads.
+              </p>
+            </div>
+
+            <button
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors"
+            >
+              <Plus className="w-4 h-4" /> Add Chat to Whitelist
+            </button>
+          </div>
+
+          {/* Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+            <div className="flex items-center gap-1">
+              {["all", "monitored", "unmonitored", "private", "group"].map(f => (
+                <button
+                  key={f}
+                  onClick={() => setFilter(f)}
+                  className={cn(
+                    "px-2.5 py-1 rounded text-xs font-medium capitalize transition-colors",
+                    filter === f
+                      ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  )}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-64">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search chat name, username or ID..."
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          {/* Chats Grid List */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredChats.map(c => (
+              <div
+                key={c.chat_id}
+                className={cn(
+                  "p-4 rounded-lg border transition-all bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between",
+                  c.is_monitored
+                    ? "border-emerald-200 dark:border-emerald-900/60 ring-1 ring-emerald-500/20"
+                    : "border-slate-200 dark:border-slate-800 opacity-80"
+                )}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className={cn(
+                        "w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs shrink-0",
+                        c.chat_type === "group"
+                          ? "bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300"
+                          : "bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                      )}>
+                        {c.chat_type === "group" ? <Users className="w-4 h-4" /> : <MessageSquare className="w-4 h-4" />}
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {c.title_or_name}
+                        </h4>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
+                          <span>{c.chat_type === "group" ? "Group" : "Private DM"}</span>
+                          {c.username && <span>• @{c.username}</span>}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 py-2 px-2.5 rounded bg-slate-50 dark:bg-slate-950/60 font-mono text-[11px] text-slate-600 dark:text-slate-400 flex justify-between">
+                    <span>ID: <code>{c.chat_id}</code></span>
+                    <span className={c.is_monitored ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-slate-400"}>
+                      {c.is_monitored ? "Monitored" : "Ignored"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <span className="text-[11px] text-slate-500">
+                    Archival: {c.is_monitored ? "ACTIVE" : "DISABLED"}
+                  </span>
+                  <button
+                    onClick={() => onToggle(c.chat_id, c.is_monitored)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-md text-xs font-semibold transition-colors shadow-xs",
+                      c.is_monitored
+                        ? "bg-rose-50 text-rose-700 dark:bg-rose-950/80 dark:text-rose-200 hover:bg-rose-100 border border-rose-200 dark:border-rose-800"
+                        : "bg-emerald-600 text-white hover:bg-emerald-700"
+                    )}
+                  >
+                    {c.is_monitored ? "Disable Monitoring" : "Enable Monitoring"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Add Chat Modal */}
+          {showAddModal && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Add Conversation to Whitelist
+                  </h3>
+                  <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleAddChat} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Telegram Chat ID (e.g. 100293841 or -1001928471)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. 984712039 or -10018492049"
+                      value={newChatId}
+                      onChange={e => setNewChatId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Chat Title / User Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Alex Rivera or Product Team Group"
+                      value={newChatName}
+                      onChange={e => setNewChatName(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Conversation Type
+                    </label>
+                    <select
+                      value={newChatType}
+                      onChange={e => setNewChatType(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="user">Private DM (User)</option>
+                      <option value="group">Group / Supergroup</option>
+                    </select>
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddModal(false)}
+                      className="px-3 py-1.5 rounded-md text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white"
+                    >
+                      Add & Enable Monitoring
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // 3. Files Tab
+    function FilesTab({ files }) {
+      const [categoryFilter, setCategoryFilter] = useState("all");
+      const [search, setSearch] = useState("");
+
+      const filteredFiles = files.filter(f => {
+        if (categoryFilter !== "all" && f.category !== categoryFilter) return false;
+        if (search) {
+          const q = search.toLowerCase();
+          return f.original_filename.toLowerCase().includes(q) ||
+                 f.sender_name.toLowerCase().includes(q) ||
+                 f.gdrive_folder_path.toLowerCase().includes(q);
+        }
+        return true;
+      });
+
+      return (
+        <div className="max-w-6xl space-y-6">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              Google Drive Archived Files Vault
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              SQLite indexed catalog of all files synced to Google Drive with folder metadata mapping.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs">
+            <div className="flex items-center gap-1">
+              {["all", "Documents", "Images", "Videos", "Audio", "Other"].map(c => (
+                <button
+                  key={c}
+                  onClick={() => setCategoryFilter(c)}
+                  className={cn(
+                    "px-2.5 py-1 rounded text-xs font-medium capitalize transition-colors",
+                    categoryFilter === c
+                      ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  )}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-64">
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Search filename or path..."
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Original Filename</th>
+                    <th className="px-4 py-3 font-medium">Category</th>
+                    <th className="px-4 py-3 font-medium">Sender</th>
+                    <th className="px-4 py-3 font-medium">Target Google Drive Folder Path</th>
+                    <th className="px-4 py-3 font-medium">Size</th>
+                    <th className="px-4 py-3 font-medium">Uploaded At</th>
+                    <th className="px-4 py-3 font-medium">Drive Link</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {filteredFiles.map(f => (
+                    <tr key={f.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100 max-w-[220px] truncate">
+                        {f.original_filename}
+                      </td>
+                      <td className="px-4 py-3">
+                        <CategoryBadge category={f.category} />
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 dark:text-slate-400">
+                        {f.sender_name} <span className="font-mono text-[10px] text-slate-400">({f.sender_id})</span>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 max-w-[300px] truncate">
+                        {f.gdrive_folder_path}
+                      </td>
+                      <td className="px-4 py-3 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {formatBytes(f.file_size)}
+                      </td>
+                      <td className="px-4 py-3 text-slate-500 font-mono text-[11px]">
+                        {new Date(f.uploaded_at).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3">
+                        <a
+                          href={f.gdrive_web_link || "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                        >
+                          View Drive <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredFiles.length === 0 && (
+                    <tr>
+                      <td colSpan="7" className="py-12 text-center text-slate-500">
+                        No files matching filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // 4. Workflow Simulator Tab
+    function SimulatorTab({ chats, onRefresh, showToast }) {
+      const [selectedChatId, setSelectedChatId] = useState(chats[0]?.chat_id || "100293841");
+      const [filename, setFilename] = useState("Quarterly_Financial_Report_2026.pdf");
+      const [fileSizeMB, setFileSizeMB] = useState("5.4");
+      const [mimeType, setMimeType] = useState("application/pdf");
+      const [category, setCategory] = useState("Documents");
+      const [forceBypass, setForceBypass] = useState(false);
+      const [simulating, setSimulating] = useState(false);
+      const [workflowResult, setWorkflowResult] = useState(null);
+
+      const handlePreset = (type) => {
+        if (type === "pdf") {
+          setFilename("Product_Architecture_v2.pdf");
+          setMimeType("application/pdf");
+          setCategory("Documents");
+          setFileSizeMB("3.2");
+        } else if (type === "img") {
+          setFilename("Dashboard_UI_Mockup.png");
+          setMimeType("image/png");
+          setCategory("Images");
+          setFileSizeMB("1.8");
+        } else if (type === "vid") {
+          setFilename("Feature_Demo_ScreenRecord.mp4");
+          setMimeType("video/mp4");
+          setCategory("Videos");
+          setFileSizeMB("45.0");
+        } else if (type === "audio") {
+          setFilename("Meeting_Voice_Memo.mp3");
+          setMimeType("audio/mpeg");
+          setCategory("Audio");
+          setFileSizeMB("8.5");
+        }
+      };
+
+      const handleSimulate = async (e) => {
+        e.preventDefault();
+        setSimulating(true);
+        setWorkflowResult(null);
+
+        const chatObj = chats.find(c => c.chat_id === selectedChatId) || {
+          chat_id: selectedChatId,
+          title_or_name: "Simulated User",
+          username: "sim_user"
+        };
+
+        try {
+          const res = await fetch("./api/simulate-incoming", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              chatId: selectedChatId,
+              senderId: selectedChatId.replace('-', ''),
+              senderName: chatObj.title_or_name,
+              senderUsername: chatObj.username,
+              originalFilename: filename,
+              mimeType: mimeType,
+              fileSize: parseFloat(fileSizeMB) * 1024 * 1024,
+              category: category,
+              forceBypassWhitelist: forceBypass
+            })
+          }).then(r => r.json());
+
+          setWorkflowResult(res);
+          if (res.ok && res.archived) {
+            showToast(`Archived file "${filename}" to Google Drive!`);
+            onRefresh();
+          } else {
+            showToast(res.message || "File ignored by selective monitoring policy", "error");
+          }
+        } catch (err) {
+          showToast("Simulation error", "error");
+        } finally {
+          setSimulating(false);
+        }
+      };
+
+      const selectedChatObj = chats.find(c => c.chat_id === selectedChatId);
+
+      return (
+        <div className="max-w-4xl space-y-6">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              Telegram Incoming File Workflow Engine
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Test how incoming Telegram messages are validated against the Selective Chat Whitelist, classified, downloaded, and uploaded to Google Drive.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Form */}
+            <form onSubmit={handleSimulate} className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 shadow-xs">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Play className="w-4 h-4 text-indigo-500" /> Dispatch Simulated Message
+              </h3>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Select Source Telegram Chat
+                </label>
+                <select
+                  value={selectedChatId}
+                  onChange={e => setSelectedChatId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                >
+                  {chats.map(c => (
+                    <option key={c.chat_id} value={c.chat_id}>
+                      {c.is_monitored ? "✅ [MONITORED]" : "❌ [IGNORED]"} {c.title_or_name} (ID: {c.chat_id})
+                    </option>
+                  ))}
+                </select>
+                {selectedChatObj && (
+                  <p className={cn(
+                    "text-[11px] mt-1 font-medium",
+                    selectedChatObj.is_monitored ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                  )}>
+                    {selectedChatObj.is_monitored
+                      ? "• Whitelist Status: AUTHORIZED for archival"
+                      : "• Whitelist Status: NOT MONITORED (Incoming files will be rejected!)"}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Quick File Presets
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" onClick={() => handlePreset('pdf')} className="px-2 py-1 text-[11px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded">
+                    📄 PDF Document
+                  </button>
+                  <button type="button" onClick={() => handlePreset('img')} className="px-2 py-1 text-[11px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded">
+                    🖼️ PNG Image
+                  </button>
+                  <button type="button" onClick={() => handlePreset('vid')} className="px-2 py-1 text-[11px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded">
+                    🎬 MP4 Video
+                  </button>
+                  <button type="button" onClick={() => handlePreset('audio')} className="px-2 py-1 text-[11px] bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded">
+                    🎵 MP3 Audio
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Original Filename
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={filename}
+                  onChange={e => setFilename(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    MIME Type
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={mimeType}
+                    onChange={e => setMimeType(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={category}
+                    onChange={e => setCategory(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                  >
+                    <option value="Documents">Documents</option>
+                    <option value="Images">Images</option>
+                    <option value="Videos">Videos</option>
+                    <option value="Audio">Audio</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  File Size (MB)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  required
+                  value={fileSizeMB}
+                  onChange={e => setFileSizeMB(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={simulating}
+                className="w-full py-2.5 rounded-md text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors flex items-center justify-center gap-2"
+              >
+                {simulating ? <RotateCw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                Run Incoming Archiver Workflow
+              </button>
+            </form>
+
+            {/* Workflow Execution Stepper Result */}
+            <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-900 text-slate-100 font-mono text-xs space-y-3 shadow-xs">
+              <div className="text-slate-400 font-sans font-bold flex items-center justify-between border-b border-slate-800 pb-2">
+                <span>Archiver Execution Trace</span>
+                <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-indigo-400">Step-by-Step</span>
+              </div>
+
+              {!workflowResult && !simulating && (
+                <div className="py-16 text-center text-slate-500 font-sans">
+                  Submit a message from the left panel to observe real-time MTProto filtering, whitelist authorization, and Google Drive folder resolution.
+                </div>
+              )}
+
+              {simulating && (
+                <div className="py-12 text-center text-indigo-400 font-sans space-y-2">
+                  <RotateCw className="w-6 h-6 animate-spin mx-auto" />
+                  <p>Processing incoming GramJS media stream...</p>
+                </div>
+              )}
+
+              {workflowResult && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-emerald-400">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>[1/5] Incoming Telegram message media detected</span>
+                  </div>
+
+                  {workflowResult.archived ? (
+                    <>
+                      <div className="flex items-center gap-2 text-emerald-400">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>[2/5] Whitelist Check PASSED for Chat ID {selectedChatId}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-emerald-400">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>[3/5] MTProto File downloaded to local temp storage</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-emerald-400">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>[4/5] Google Drive folder verified: {workflowResult.file.gdriveFolderPath}</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-emerald-400">
+                        <Check className="w-3.5 h-3.5" />
+                        <span>[5/5] Upload complete & recorded in SQLite DB</span>
+                      </div>
+
+                      <div className="mt-4 p-3 rounded bg-emerald-950/60 border border-emerald-800 text-emerald-200 space-y-1 font-sans text-xs">
+                        <div className="font-bold flex items-center gap-1">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Upload Success
+                        </div>
+                        <div>Target Folder: <code>{workflowResult.file.gdriveFolderPath}</code></div>
+                        <div>Drive File ID: <code>{workflowResult.file.gdriveFileId}</code></div>
+                        <a href={workflowResult.file.gdriveWebLink} target="_blank" rel="noreferrer" className="inline-block mt-1 text-emerald-400 underline font-medium">
+                          Open File in Google Drive ↗
+                        </a>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2 text-rose-400">
+                        <X className="w-3.5 h-3.5" />
+                        <span>[2/5] Whitelist Check REJECTED — Chat ID not monitored!</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-slate-500">
+                        <span>[3/5] Download SKIPPED (Bandwidth preserved)</span>
+                      </div>
+                      <div className="flex items-center gap-2 text-slate-500">
+                        <span>[4/5] Google Drive upload SKIPPED</span>
+                      </div>
+
+                      <div className="mt-4 p-3 rounded bg-amber-950/60 border border-amber-800 text-amber-200 space-y-1 font-sans text-xs">
+                        <div className="font-bold flex items-center gap-1 text-amber-400">
+                          <AlertTriangle className="w-4 h-4" /> Message Ignored
+                        </div>
+                        <p>{workflowResult.message}</p>
+                        <p className="text-[11px] text-slate-400 mt-1">
+                          To archive files from this chat, enable it first in the Whitelist & Chats tab or send <code>/monitor {selectedChatId}</code>.
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // 5. Console Command CLI Simulator Tab
+    function ConsoleTab({ showToast, onRefresh }) {
+      const [input, setInput] = useState("");
+      const [history, setHistory] = useState([
+        { type: "system", text: "Telegram User Account Management CLI (GramJS Session Active)" },
+        { type: "system", text: "Type management commands: /chats, /monitor {chat_id}, /unmonitor {chat_id}, /monitored, /groups, /status" }
+      ]);
+      const bottomRef = useRef(null);
+
+      useEffect(() => {
+        bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+      }, [history]);
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        if (!input.trim()) return;
+
+        const cmdText = input.trim();
+        setInput("");
+
+        setHistory(prev => [...prev, { type: "user", text: cmdText }]);
+
+        try {
+          const res = await fetch("./api/command", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ command: cmdText })
+          }).then(r => r.json());
+
+          if (res.ok) {
+            setHistory(prev => [...prev, { type: "output", text: res.output }]);
+            onRefresh();
+          }
+        } catch (err) {
+          setHistory(prev => [...prev, { type: "error", text: "Command execution failed." }]);
+        }
+      };
+
+      return (
+        <div className="max-w-4xl space-y-4">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              Telegram Management CLI Terminal
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Test management commands directly executed on the SQLite backend storage as specified in Requirement #11.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-slate-100 shadow-2xl h-[500px] flex flex-col">
+            <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+              {history.map((h, i) => (
+                <div key={i}>
+                  {h.type === "user" && (
+                    <div className="text-indigo-400 font-semibold flex items-center gap-1.5">
+                      <span>me@telegram:~$</span>
+                      <span>{h.text}</span>
+                    </div>
+                  )}
+                  {h.type === "output" && (
+                    <div
+                      className="text-slate-200 mt-1 whitespace-pre-wrap pl-3 border-l-2 border-indigo-500"
+                      dangerouslySetInnerHTML={{ __html: h.text }}
+                    />
+                  )}
+                  {h.type === "system" && (
+                    <div className="text-slate-500 italic"># {h.text}</div>
+                  )}
+                  {h.type === "error" && (
+                    <div className="text-rose-400 font-semibold">❌ {h.text}</div>
+                  )}
+                </div>
+              ))}
+              <div ref={bottomRef} />
+            </div>
+
+            <form onSubmit={handleSubmit} className="pt-3 border-t border-slate-800 flex items-center gap-2">
+              <span className="text-indigo-400 font-semibold">me@telegram:~$</span>
+              <input
+                type="text"
+                placeholder="Enter command e.g. /chats, /monitor 100293841, /status..."
+                value={input}
+                onChange={e => setInput(e.target.value)}
+                className="flex-1 bg-transparent text-slate-100 text-xs focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-sans text-xs font-medium"
+              >
+                Send
+              </button>
+            </form>
+          </div>
+
+          {/* Quick Buttons */}
+          <div className="flex flex-wrap gap-2">
+            {["/chats", "/monitored", "/groups", "/status", "/monitor 391029384", "/unmonitor 100293841"].map(c => (
+              <button
+                key={c}
+                onClick={() => setInput(c)}
+                className="px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 font-mono hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // 6. Logs Tab
+    function LogsTab({ logs }) {
+      return (
+        <div className="max-w-5xl space-y-6">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              Structured System & Security Logs
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Audit trail of MTProto events, rate limits, whitelist decisions, and Google Drive API uploads.
+            </p>
+          </div>
+
+          <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left font-mono">
+                <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 border-b border-slate-200 dark:border-slate-800 font-sans">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Timestamp</th>
+                    <th className="px-4 py-3 font-medium">Level</th>
+                    <th className="px-4 py-3 font-medium">Message</th>
+                    <th className="px-4 py-3 font-medium">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {logs.map(l => (
+                    <tr key={l.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/40">
+                      <td className="px-4 py-2.5 text-slate-400 text-[11px]">
+                        {new Date(l.timestamp).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span className={cn(
+                          "px-2 py-0.5 rounded text-[10px] font-bold font-sans",
+                          l.level === "INFO" && "bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-300",
+                          l.level === "WARN" && "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
+                          l.level === "ERROR" && "bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                        )}>
+                          {l.level}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100">
+                        {l.message}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400">
+                        {l.details}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // 7. Docs & Deployment Setup Tab
+    function DocsTab() {
+      return (
+        <div className="max-w-4xl space-y-6">
+          <div>
+            <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              Deployment & Standalone Setup Guide
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+              Instructions for running the GramJS MTProto Archiver on a Linux server as a background service.
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Server className="w-4 h-4 text-indigo-500" /> 1. Telegram MTProto Setup (GramJS)
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Obtain your Telegram API credentials at <a href="https://my.telegram.org" target="_blank" rel="noreferrer" className="text-indigo-600 underline">my.telegram.org</a>. GramJS connects as your user account to access incoming DMs and group messages.
+              </p>
+              <div className="p-3 bg-slate-900 text-slate-200 rounded font-mono text-xs">
+                TELEGRAM_API_ID=1234567<br/>
+                TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef<br/>
+                TELEGRAM_SESSION=your_string_session_token
+              </div>
+            </div>
+
+            <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <HardDrive className="w-4 h-4 text-emerald-500" /> 2. Google Drive API Authentication Setup
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Create a project in Google Cloud Console, enable the Google Drive API, and create Service Account credentials or OAuth 2.0 Credentials.
+              </p>
+              <div className="p-3 bg-slate-900 text-slate-200 rounded font-mono text-xs">
+                GOOGLE_DRIVE_ROOT_FOLDER_NAME="Telegram Archive"<br/>
+                GOOGLE_SERVICE_ACCOUNT_KEY_PATH="./gdrive-credentials.json"
+              </div>
+            </div>
+
+            <div className="p-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Play className="w-4 h-4 text-purple-500" /> 3. Linux Systemd Background Daemon
+              </h3>
+              <div className="p-3 bg-slate-900 text-slate-200 rounded font-mono text-xs">
+                npm install<br/>
+                node index.js
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>

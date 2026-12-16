@@ -1,0 +1,14 @@
+{
+  "name": "telegram-file-archiver",
+  "version": "1.0.0",
+  "description": "Telegram Automatic File Archiver to Google Drive using GramJS MTProto and Google Drive API with Selective Chat Whitelisting",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js"
+  },
+  "dependencies": {
+    "hono": "^4.6.0"
+  }
+}
