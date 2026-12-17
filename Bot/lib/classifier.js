@@ -13,7 +13,7 @@ const EXTENSION_MAP = {
   pdf: 'Documents', doc: 'Documents', docx: 'Documents',
   xls: 'Documents', xlsx: 'Documents', ppt: 'Documents',
   pptx: 'Documents', txt: 'Documents', zip: 'Documents',
-  rar: 'Documents', 7z: 'Documents', tar: 'Documents',
+  rar: 'Documents', '7z': 'Documents', tar: 'Documents',
   gz: 'Documents', csv: 'Documents', rtf: 'Documents',
   epub: 'Documents', log: 'Documents', md: 'Documents',
 
@@ -25,7 +25,7 @@ const EXTENSION_MAP = {
   // Videos
   mp4: 'Videos', mov: 'Videos', avi: 'Videos',
   mkv: 'Videos', webm: 'Videos', flv: 'Videos',
-  wmv: 'Videos', m4v: 'Videos', 3gp: 'Videos',
+  wmv: 'Videos', m4v: 'Videos', '3gp': 'Videos',
 
   // Audio
   mp3: 'Audio', wav: 'Audio', flac: 'Audio',

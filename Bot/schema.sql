@@ -57,6 +57,14 @@ CREATE TABLE IF NOT EXISTS archived_files (
   upload_status font_status NOT NULL DEFAULT 'completed' CHECK(upload_status IN ('pending', 'completed', 'failed', 'ignored')),
   error_message TEXT,
   uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  -- Myangustis Parser conversion (PDF / DOCX -> .txt) of the archived file
+  conversion_status TEXT NOT NULL DEFAULT 'skipped' CHECK(conversion_status IN ('skipped', 'completed', 'failed')),
+  converted_txt_name TEXT,
+  converted_txt_file_id TEXT,
+  converted_txt_folder_id TEXT,
+  converted_txt_web_link TEXT,
+  converted_pages INTEGER,
+  conversion_error TEXT,
   UNIQUE(chat_id, message_id)
 );
 
