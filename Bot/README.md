@@ -96,20 +96,23 @@ TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
 # Optional: filled in after the first interactive login (see below)
 TELEGRAM_SESSION=
 
-# Google Drive — either a service account file …
-# GDRIVE_SERVICE_ACCOUNT_KEY_FILE=./service-account.json
-# … or OAuth 2.0 credentials
+# Google Drive OAuth (personal Drive)
 GDRIVE_CLIENT_ID=your_client_id.apps.googleusercontent.com
 GDRIVE_CLIENT_SECRET=your_client_secret
-GDRIVE_REFRESH_TOKEN=1//0g_your_oauth2_refresh_token
+GDRIVE_REDIRECT_URI=http://localhost:3000/oauth2callback
+# Run `npm run drive:auth` once; it saves GDRIVE_REFRESH_TOKEN here.
+GDRIVE_REFRESH_TOKEN=
+# Optional advanced alternative: service account JSON file
+# GDRIVE_SERVICE_ACCOUNT_KEY_FILE=./service-account.json
 
 # Myangustis Parser conversion (default pdf; empty string disables)
 # PARSER_CONVERT_EXTENSIONS=pdf,docx
 ```
 
-Run it with `npm start` from `Bot/`. Without credentials it starts in **mock/simulation mode**
-(`initGoogleDrive` returns mock file IDs; Drive uploads are not real), which is useful for testing.
-If the Myangustis Parser is not installed the bot still archives originals and skips `.txt` conversion.
+For your personal Drive, run `npm run drive:auth` **once** from `Bot/` after setting the client ID and
+secret. It opens Google sign-in and saves the refresh token to `.env`. Normal launches only need `npm start`;
+Google refreshes its short-lived access token automatically. Without valid credentials, Drive is in mock mode
+and uploads are not real. If the Myangustis Parser is unavailable, original files are still archived.
 
 ---
 
@@ -128,17 +131,26 @@ If the Myangustis Parser is not installed the bot still archives originals and s
 
 ## 📁 Google Drive Setup Guide
 
-### Option A: Service Account (Recommended for Server Deployment)
-1. Go to Google Cloud Console → Create a project.
-2. Enable the **Google Drive API**.
-3. Create a **Service Account** under Credentials → Keys → Create new key (JSON).
-4. Save the JSON file as `service-account.json` in project root.
-5. In `.env`, set `GDRIVE_SERVICE_ACCOUNT_KEY_FILE=./service-account.json`.
+### Simple setup: connect your personal Google Drive once
 
-### Option B: OAuth 2.0
-1. In Google Cloud Console → Credentials → Create Credentials → **OAuth Client ID** (Desktop Application or Web Application).
-2. Generate Refresh Token using OAuth Playground or Google Auth CLI.
-3. Add `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, and `GDRIVE_REFRESH_TOKEN` to `.env`.
+1. In Google Cloud Console, create/select a project and enable **Google Drive API**.
+2. In **Google Auth Platform → Audience**, add the Google account you will use as a **Test user** while the app is in Testing.
+3. Create a **Web application** OAuth client. Add this exact **Authorized redirect URI** (leave JavaScript origins blank):
+   `http://localhost:3000/oauth2callback`
+   If you already made a client for OAuth Playground, add this URI to it; you do not need Playground anymore.
+4. Put the OAuth client ID and secret in `Bot/.env` as `GDRIVE_CLIENT_ID` and `GDRIVE_CLIENT_SECRET`.
+5. From `Bot/`, run `npm run drive:auth` once. It opens Google sign-in; approve access with the same test-user account.
+   The command saves the refresh token to `.env` and exits. It does not need to run again on normal starts.
+   For a headless VPS, authorize on your computer, then securely copy `Bot/.env` to the server.
+6. Start the bot with `npm start`. It reuses the saved refresh token and refreshes access tokens automatically.
+
+If the app stays in Testing, Google may expire Drive refresh tokens after seven days; reauthorize if that happens.
+
+### Advanced alternative: service account
+
+For a server/shared-drive deployment, you can use a service account instead: enable the Drive API, create a JSON key,
+save it as `service-account.json` in `Bot/`, then set `GDRIVE_SERVICE_ACCOUNT_KEY_FILE=./service-account.json` in `.env`.
+The destination must be accessible to the service account; for a personal My Drive, OAuth above is usually simpler.
 
 ---
 
@@ -189,9 +201,9 @@ people in shared chats are ignored.
 cd Bot && npm test
 ```
 
-Runs `node --test test/*.test.js`: classifier, Parser bridge (needs the repository-root
-`npm install`), and the full listener flow against a fake GramJS client (a real sample PDF
-goes through `B.Parser` and a mocked Drive) plus the management commands.
+Runs `node --test test/*.test.js`: classifier, local Google OAuth helper, Parser bridge (needs the repository-root
+`npm install`), the full listener flow against a fake GramJS client (a real sample PDF goes through
+`B.Parser` and a mocked Drive), and management commands.
 
 ---
 
