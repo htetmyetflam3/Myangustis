@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased] - 2026-12-18
+
+### Fixed
+- The Python PDF reader now parses scalar and array-form `/ToUnicode` `bfrange` entries without overlapping them. Conflicting font-cmap recovery is limited to blanked space entries, private-use glyph IDs are not emitted as text, and registered Unicode-font PDFs join spaces that split dependent marks before routing pages with sufficient slot evidence through ZawCode instead of Rabbit.
+- Parser runner tests add the repository root to `sys.path` before importing the local `systemd_lib.py`, so discovery works from `test/parser-tests` without external `PYTHONPATH` setup.
+
+### Test record
+- Attached Science Fair PDF: all 7 pages routed through ZawCode; converted output regenerated with split-mark spaces joined. Both focused routing regressions passed; font decoding: 99 passed, 1 skipped.
+- Full parser discovery: 306 tests, 7 known failing subcases and 4 skipped. The failures are DOCX font-evidence and older PDF-routing expectations; no `systemd_lib` import errors remain.
+- Earlier suite records: parser-chain guard 5 passed; engine 45 tests (1 skipped); translation 240 passed; scraper 12 passed; shared 15 tests (1 skipped); tools 28 passed.
+
 ## [1.0.0] - 2026-11-20
 
 ### Added

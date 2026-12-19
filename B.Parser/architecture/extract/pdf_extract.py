@@ -280,46 +280,71 @@ def parse_tounicode_stream(data):
             if not _put(int(p.group(1), 16), _utf16be_to_str(p.group(2)), (len(p.group(1)) + 1) // 2):
                 return mapping
 
-    # bfrange, scalar form: <lo> <hi> <start>
+    # Parse each bfrange entry as a small token sequence rather than running
+    # independent scalar/array regexes over the whole block. A scalar regex can
+    # otherwise start at hex strings *inside* an array (for example
+    # ``[<0020> <102E> <102D102F>]``), inventing a huge scalar range that
+    # overwrites unrelated bfchar and bfrange mappings.
+    cmap_token = re.compile(r'<([0-9A-Fa-f]+)>|(\[|\])|%[^\r\n]*')
     for m in re.finditer(r'beginbfrange(.*?)endbfrange', text, re.DOTALL):
-        body = m.group(1)
-        for p in re.finditer(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>', body):
-            lo, hi = int(p.group(1), 16), int(p.group(2), 16)
-            if hi < lo or hi - lo + 1 > 0x10000:
-                continue
-            # The destination is a UTF-16BE *byte string*, not a Unicode
-            # scalar: chr() on the whole token crashes on valid surrogate
-            # pairs such as <D83DDE00> and on multi-code-unit mappings
-            # (this is the crash that ate whole books, e.g. ယဲ့နင်). PDF
-            # specifies the byte string is incremented big-endian for each
-            # source code. Mirrors Praser/parser/read/pdf-extract.mjs.
-            dst_hex = p.group(3)
-            if len(dst_hex) % 2:
-                dst_hex += '0'
-            dst = bytearray(bytes.fromhex(dst_hex))
-            for code in range(lo, hi + 1):
-                if not _put(code, bytes(dst).decode('utf-16-be', errors='replace'), (len(p.group(1)) + 1) // 2):
-                    return mapping
-                if code < hi:
-                    for i in range(len(dst) - 1, -1, -1):
-                        dst[i] = (dst[i] + 1) & 0xFF
-                        if dst[i]:
-                            break
-                    else:
-                        break  # destination overflowed its width; stop the range
+        tokens = []
+        for token in cmap_token.finditer(m.group(1)):
+            hex_value, bracket = token.group(1), token.group(2)
+            if hex_value is not None:
+                tokens.append(('hex', hex_value))
+            elif bracket:
+                tokens.append((bracket, bracket))
 
-    # bfrange, array form: <lo> <hi> [<d1> <d2> ...]
-    for m in re.finditer(r'beginbfrange(.*?)endbfrange', text, re.DOTALL):
-        body = m.group(1)
-        for p in re.finditer(r'<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)\]', body, re.DOTALL):
-            lo, hi = int(p.group(1), 16), int(p.group(2), 16)
-            if hi < lo or hi - lo + 1 > 0x10000:
+        i = 0
+        while i + 2 < len(tokens):
+            if tokens[i][0] != 'hex' or tokens[i + 1][0] != 'hex':
+                i += 1
                 continue
-            items = re.findall(r'<([0-9A-Fa-f]+)>', p.group(3))
-            for i, code in enumerate(range(lo, hi + 1)):
-                if i < len(items):
-                    if not _put(code, _utf16be_to_str(items[i]), (len(p.group(1)) + 1) // 2):
-                        return mapping
+            lo_hex, hi_hex = tokens[i][1], tokens[i + 1][1]
+            lo, hi = int(lo_hex, 16), int(hi_hex, 16)
+            destination = tokens[i + 2]
+
+            if destination[0] == 'hex':
+                # Scalar form: <lo> <hi> <start>. The destination is a
+                # UTF-16BE byte string incremented big-endian per source code.
+                if hi >= lo and hi - lo + 1 <= 0x10000:
+                    dst_hex = destination[1]
+                    if len(dst_hex) % 2:
+                        dst_hex += '0'
+                    dst = bytearray(bytes.fromhex(dst_hex))
+                    width = (len(lo_hex) + 1) // 2
+                    for code in range(lo, hi + 1):
+                        if not _put(code, bytes(dst).decode('utf-16-be', errors='replace'), width):
+                            return mapping
+                        if code < hi:
+                            for j in range(len(dst) - 1, -1, -1):
+                                dst[j] = (dst[j] + 1) & 0xFF
+                                if dst[j]:
+                                    break
+                            else:
+                                break  # destination overflowed its width
+                i += 3
+                continue
+
+            if destination[0] == '[':
+                end = i + 3
+                items = []
+                while end < len(tokens) and tokens[end][0] != ']':
+                    if tokens[end][0] == 'hex':
+                        items.append(tokens[end][1])
+                    end += 1
+                if end == len(tokens):
+                    i += 1  # malformed array; continue looking for entries
+                    continue
+                if hi >= lo and hi - lo + 1 <= 0x10000:
+                    width = (len(lo_hex) + 1) // 2
+                    for offset, code in enumerate(range(lo, hi + 1)):
+                        if offset < len(items) and not _put(code, _utf16be_to_str(items[offset]), width):
+                            return mapping
+                i = end + 1
+                continue
+
+            i += 1
 
     return mapping
 

@@ -2,10 +2,13 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location('combined_runner', ROOT / 'main.py')
 combined = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(combined)
