@@ -53,7 +53,7 @@ class PdfOutputLayoutTests(unittest.TestCase):
                'reports': [{'base': 'ကေ', 'clean': 'ခေ', 'decision': 'pass-through'}]}
         with patch.object(pipeline.finish, 'clean', side_effect=AssertionError('unexpected reorder')), \
              patch.object(pipeline.finish, 'clean_page', return_value='ခေ'):
-            result = pipeline.build_final_pages(job)[0]
+            result = finish.build_final_pages(job)[0]
         self.assertEqual(result['lines'][0][3], 'ခေ')
         self.assertEqual(result['text'], 'ခေ')
 

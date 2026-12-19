@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import myangustis_parser
 from myangustis_parser.entry import api, index, manager
-from myangustis_parser.workflow import pipeline
+from myangustis_parser.workflow import pipeline, finish
 from test_docx_font_evidence import document
 from test_parser_chain import pdf_text
 from test_ocr import jpeg_bytes
@@ -74,24 +74,26 @@ class StageBoundaryTests(unittest.TestCase):
                 with patch.object(pipeline, 'render_and_scan', side_effect=AssertionError('early write')):
                     parsed = index.parse_decoding(source)
                 self.assertTrue(parsed['pages'])
-                self.assertIn('marked', parsed['pages'][0])
+                self.assertIsInstance(parsed['pages'][0], str)
                 source.unlink()
                 with patch.object(manager, 'prepare_job', side_effect=AssertionError('reparsed')), \
-                     patch.object(pipeline, 'build_final_pages', side_effect=AssertionError('unfinished')):
-                    first = index.write_output_file(Path(directory) / 'first.txt', parsed)
-                    second = index.write_output_file(Path(directory) / 'second.txt', parsed)
-                self.assertEqual(Path(first).read_bytes(), Path(second).read_bytes())
-                self.assertIn(parsed['pages'][0]['text'], Path(first).read_text())
+                     patch.object(finish, 'build_final_pages', side_effect=AssertionError('unfinished')):
+                    first = index.write_output_file(parsed['pages'], Path(directory) / 'first.txt', source=parsed['filename'], source_kind=parsed['kind'], counts=parsed['counts'])
+                    second = index.write_output_file(parsed['pages'], Path(directory) / 'second.txt', source=parsed['filename'], source_kind=parsed['kind'], counts=parsed['counts'])
+                self.assertEqual(Path(first['file']).read_bytes(), Path(second['file']).read_bytes())
+                from myangustis_parser.output.markup import strip_markup
+                self.assertIn(strip_markup(parsed['pages'][0]), Path(first['file']).read_text())
 
     def test_convert_uses_same_finished_pages(self):
         payload = document('')
         parsed = index.parse_decoding(payload, filename='input.docx')
         with tempfile.TemporaryDirectory() as directory:
-            separate = index.write_output_file(Path(directory) / 'separate.txt', parsed)
+            separate = index.write_output_file(parsed['pages'], Path(directory) / 'separate.txt', source=parsed['filename'], source_kind=parsed['kind'], counts=parsed['counts'])
             result = index.convert(payload, Path(directory) / 'converted.txt',
                                    filename='input.docx', include_text=True)
-            self.assertEqual(Path(separate).read_bytes(), Path(result['file']).read_bytes())
-            self.assertEqual(result['text'], parsed['content'])
+            self.assertEqual(Path(separate['file']).read_bytes(), Path(result['file']).read_bytes())
+            from myangustis_parser.output.markup import strip_markup
+            self.assertEqual(result['text'], strip_markup(parsed['pages'][0]))
 
     def test_ocr_pages_are_finished_before_writing(self):
         from myangustis_parser.workflow import ocr
@@ -99,11 +101,12 @@ class StageBoundaryTests(unittest.TestCase):
              patch.object(ocr, 'ocr_image', return_value='ကမၻာ'):
             parsed = index.parse_decoding(jpeg_bytes(), kind='ocr')
         self.assertEqual(parsed['ocrPages'], [1])
-        self.assertIn('marked', parsed['pages'][0])
+        self.assertIsInstance(parsed['pages'][0], str)
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(ocr, 'ocr_image', side_effect=AssertionError('OCR rerun')):
-            path = index.write_output_file(Path(directory) / 'out.txt', parsed)
-            self.assertIn(parsed['pages'][0]['text'], Path(path).read_text())
+            out = index.write_output_file(parsed['pages'], Path(directory) / 'out.txt', source=parsed['filename'], counts=parsed['counts'])
+            from myangustis_parser.output.markup import strip_markup
+            self.assertIn(strip_markup(parsed['pages'][0]), Path(out['file']).read_text())
 
     def test_unknown_input_is_not_silently_treated_as_pdf(self):
         with self.assertRaises(manager.ManagerError):

@@ -1,8 +1,7 @@
-"""Prepare encrypted and object-stream PDFs with the Python pypdf library.
+"""Prepare encrypted and object-stream PDFs for the parser's object scan.
 
-No qpdf executable (or qpdf library) is needed. Empty-password/restrictions
-only encryption is removed; PDFs requiring a user password fail explicitly.
-Rewriting also expands compressed object streams for the parser's object scan.
+The input stage uses qpdf through pikepdf on files. The byte-oriented OCR
+helpers use pypdf. PDFs requiring a non-empty password fail explicitly.
 """
 from io import BytesIO
 
@@ -72,19 +71,28 @@ def scan_pdf_markers(path, chunk_size=64 * 1024):
 
 
 def prepare_pdf_file(path, log=lambda message: None):
-    """Rewrite only PDFs that require decryption or object-stream expansion.
-
-    The path must be a disposable input-stage copy. Clean PDFs are only
-    scanned in bounded chunks; pypdf's rewrite currently uses memory.
-    """
+    """Use qpdf via pikepdf to rewrite a disposable landed PDF file-to-file."""
     encrypted, objects = scan_pdf_markers(path)
     if not (encrypted or objects):
         return
+    import os
     from pathlib import Path
+    import tempfile
+    import pikepdf
+
     target = Path(path)
-    raw = target.read_bytes()
-    if encrypted:
-        raw = decrypt_pdf(raw, log)
-    if has_object_streams(raw):
-        raw = expand_object_streams(raw, log)
-    target.write_bytes(raw)
+    fd, scratch = tempfile.mkstemp(prefix='prepared-', suffix='.pdf', dir=target.parent)
+    os.close(fd)
+    try:
+        try:
+            with pikepdf.open(target, password='') as pdf:
+                pdf.save(scratch, qdf=True, object_stream_mode=pikepdf.ObjectStreamMode.disable)
+        except pikepdf.PasswordError as exc:
+            raise RuntimeError('This PDF needs a password to open; supply an unprotected copy.') from exc
+        except pikepdf.PdfError as exc:
+            raise RuntimeError(f'Could not prepare PDF: {exc}') from exc
+        os.replace(scratch, target)
+        log('[+] PDF prepared with qpdf (decrypted and object streams expanded)')
+    finally:
+        if os.path.exists(scratch):
+            os.unlink(scratch)

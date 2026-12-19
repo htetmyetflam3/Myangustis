@@ -25,7 +25,7 @@ def ocr_image_job(data, filename, *, log=None):
     """A bare image file as a one-page job (the ``ocr`` lane).
 
     Returns the same job shape :func:`pipeline.process_bytes` produces, so a
-    caller can pass it to :func:`pipeline.build_final_pages` /
+    caller can pass it to :func:`finish.build_final_pages` /
     ``write_output_file`` without special-casing images.
     """
     return _ocr_job(data, os.path.basename(str(filename)), log or (lambda _m: None))

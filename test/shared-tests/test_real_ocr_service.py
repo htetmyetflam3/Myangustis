@@ -39,8 +39,8 @@ class RealOcrServiceTest(unittest.TestCase):
             self.assertTrue(result['text'].strip())
             job = parse_decoding(source)
             self.assertEqual(job['ocrPages'], result['ocrPages'])
-            write_output_file(root / 'two-stage.txt', job)
-            self.assertIn('posScan', job)
+            write_output_file(job['pages'], root / 'two-stage.txt', source=job['filename'],
+                              source_kind=job['kind'], counts=job['counts'])
             self.assertIn(result['text'].strip(), (root / 'two-stage.txt').read_text())
 
             def download(_config, _source, target):

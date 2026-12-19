@@ -9,6 +9,7 @@ from myangustis_parser.normalize.beautify import arrange_zawcode_order, zawcode_
 from myangustis_parser.normalize.cleanup import cleanup_text, normalize_phase2, order_text
 from myangustis_parser.normalize import legacy_ascii, legacy_order
 from myangustis_parser.normalize.rabbit import Rabbit
+from myangustis_parser.output import markup
 
 _SPLIT_MARK_SPACE = re.compile(
     r'(?<=[\u1000-\u109f]) +(?=[' + re.escape(''.join(mm_score.MARKS)) + r'])')
@@ -138,3 +139,104 @@ def finish_pdf_page(text, *, parsing_path='font-cmap', zawgyi_codepage=False,
             # Latin slots found in Myanmar context, by letter: the evidence the
             # diagnostics log reports as ``legacy-ascii-residue``.
             'residue': legacy_ascii.scan(text)}
+
+
+def page_markup(page, text=None):
+    """One finished page as a marked-up string (``markup.pageToMarkup``).
+
+    Pages that still carry geometry get heading/bold/italic from the line
+    evidence; text-only pages (DOCX, OCR, Engine rewrites) get one paragraph
+    per source paragraph. A page whose text already carries ``<b>``/``<i>``
+    (DOCX runs) keeps those tags.
+    """
+    page = dict(page or {})
+    if text is not None:
+        page["text"] = text
+    lines = page.get("lines")
+    if isinstance(lines, (list, tuple)) and lines:
+        marked = markup.lines_to_markup(lines)
+        if marked:
+            return marked
+    text = page.get("text") or ""
+    return markup.marked_text_to_markup(text) if page.get("marked") \
+        else markup.text_to_markup(text)
+
+
+def build_content(job, kind=None, *, finished_pages=None):
+    """Whole document body as ONE plain text string (API output).
+
+    Every page's final text joined with a blank line — no metadata banner,
+    no ``--- Page N ---`` markers, no HTML tags. This is what a caller that
+    just wants the text (e.g. the Node backend feeding the grammar engine)
+    consumes.
+
+    ``kind`` (or ``job['kind']``) picks the join: PDF page texts are joined
+    with a blank line (page = block); DOCX page texts are chunked paragraph
+    runs and join with a single newline (paragraph = line).
+    """
+    kind = (kind or job.get("kind") or "pdf").lower()
+    sep = "\n" if kind == "docx" else "\n\n"
+    parts = []
+    if finished_pages is None and (kind == 'docx' or (kind == 'pdf' and any(
+            pg.get('_ocr_supplied') for pg in job['pages']))):
+        finished_pages = build_final_pages(job)
+    for index, (pg, rep) in enumerate(zip(job["pages"], job["reports"])):
+        if finished_pages is not None and (kind == 'docx' or pg.get('_ocr_supplied')):
+            parts.append(finished_pages[index]['text'])
+        elif rep.get("clean") is not None:
+            parts.append(rep["clean"])
+        else:
+            parts.append(pg["text"])
+    return sep.join(parts)
+
+
+def build_final_pages(job):
+    """Assemble final render pages from a job.
+
+    Lines already hold the CONVERTED base text — cleanup runs internally
+    as part of finishing; Rabbit is never re-run (no double conversion).
+    """
+    out = []
+    for pg, rep in zip(job["pages"], job["reports"]):
+        if job.get('kind') == 'pdf' and pg.get('_ocr_supplied'):
+            page = {"text": clean_page(pg["text"]), "lines": pg.get("lines", []),
+                    "wh": pg["wh"], "has_img": pg["has_img"], "images": pg.get("images", [])}
+            page["marked"] = page_markup(page)
+            page["text"] = markup.strip_markup(page["marked"])
+            out.append(page)
+            continue
+        if "lines" not in pg:
+            text = (rep["clean"]
+                    if rep.get("clean") is not None
+                    else pg["text"])
+            marked = (markup.marked_text_to_markup(text) if pg.get('marked')
+                      else markup.text_to_markup(text))
+            page = {"text": markup.strip_markup(marked), "marked": marked}
+            out.append(page)
+            continue
+        if rep["clean"] is not None:
+            transform = clean_page
+            lines = [(line[0], line[1], line[2], transform(line[3]),
+                      line[4] if len(line) > 4 else None) for line in pg["lines"]]
+            text = rep["clean"]
+        else:
+            lines = pg["lines"]
+            text = pg["text"]
+        page = {"text": text, "lines": lines,
+                "wh": pg["wh"], "has_img": pg["has_img"], "images": pg.get("images", [])}
+        page["marked"] = page_markup(page)
+        out.append(page)
+    return out
+
+
+def finalize_job(job):
+    """Finish parsing into self-contained pages for any requested writer.
+
+    The source and extraction records are not needed to render these pages.
+    Reports and metadata remain available to preview and service callers.
+    """
+    pages = build_final_pages(job)
+    result = dict(job)
+    result["content"] = build_content(job, finished_pages=pages)
+    result["pages"] = pages
+    return result

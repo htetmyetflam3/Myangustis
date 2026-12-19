@@ -33,7 +33,7 @@ from myangustis_parser.entry import input as input_stage
 from myangustis_parser.entry.errors import ManagerError
 from myangustis_parser.workflow import run
 from myangustis_parser.workflow.run import ocr_image_job, ocr_pdf_job, _ocr_job
-from myangustis_parser.workflow import pipeline
+from myangustis_parser.workflow import pipeline, finish
 from myangustis_parser.output import render
 from myangustis_parser.workflow import requested
 
@@ -127,12 +127,13 @@ def parse_job(data, name, *, kind=None, source_encoding="auto", text_layout=None
     job = prepare_job(data, name, kind=kind, source_encoding=source_encoding,
                       text_layout=text_layout, log=log, chunk_size=chunk_size)
     job["sourceEncoding"] = source_encoding
-    return pipeline.finalize_job(job)
+    return finish.finalize_job(job)
 
 
 def _convert(data, filename, out_path, *, kind, method=None,
              include_text=True, include_preview=False, source_encoding="auto",
-             caller="site", text_layout=None, log=None, chunk_size=64 * 1024):
+             caller="site", text_layout=None, log=None, chunk_size=64 * 1024,
+             source_label=None):
     """Run this parser's pipeline on an input and write the requested output.
 
     The returned dict keeps the field names the site, the CLI and the JSON
@@ -167,15 +168,14 @@ def _convert(data, filename, out_path, *, kind, method=None,
     counts = job.get("counts") or {}
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     try:
-        written_path, pos_report = requested.write_output_file(out_path, pages, counts=counts, filename=name)
+        written_path, pos_report = requested.write_output_file(
+            out_path, pages, counts=counts, filename=name if source_label is None else source_label)
     except (OSError, ValueError, RuntimeError) as exc:
         raise ManagerError(f"could not finish {out_path}: {exc}") from exc
 
     result = {
+        **requested.output_metadata(written_path, pages, kind),
         "posScan": pos_report,
-        "file": written_path,
-        "from": kind,
-        "to": out_format,
         "filename": name,
         "method": method,
         "caller": caller,
@@ -198,7 +198,7 @@ def _convert(data, filename, out_path, *, kind, method=None,
 def dispatch_path(in_path, out_path, *, kind=None, filename=None, method=None,
                   include_text=True, include_preview=False,
                   source_encoding="auto", caller="site", text_layout=None,
-                  log=None):
+                  log=None, source_label=None):
     """Convert one file, by this parser's own pipeline."""
     source = resolve_path(in_path)
     if not source.is_file():
@@ -207,13 +207,13 @@ def dispatch_path(in_path, out_path, *, kind=None, filename=None, method=None,
                     kind=kind, method=method,
                     include_text=include_text, include_preview=include_preview,
                     source_encoding=source_encoding, caller=caller,
-                    text_layout=text_layout, log=log)
+                    text_layout=text_layout, log=log, source_label=source_label)
 
 
 def dispatch_bytes(data, filename, out_path, *, kind, method=None,
                    include_text=True, include_preview=False,
                    source_encoding="auto", caller="site", text_layout=None,
-                   log=None):
+                   log=None, source_label=None):
     """Convert in-memory bytes (the API upload path)."""
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise TypeError("data must be bytes")
@@ -221,20 +221,21 @@ def dispatch_bytes(data, filename, out_path, *, kind, method=None,
                     include_text=include_text,
                     include_preview=include_preview,
                     source_encoding=source_encoding, caller=caller,
-                    text_layout=text_layout, log=log)
+                    text_layout=text_layout, log=log, source_label=source_label)
 
 
 def dispatch_stream(source, out_path, *, filename, kind=None, method=None,
                     include_text=False, include_preview=False,
                     source_encoding="auto", caller="local", log=None, text_layout=None,
-                    chunk_size=64 * 1024):
+                    chunk_size=64 * 1024, source_label=None):
     """Convert from a caller-owned binary stream using bounded input chunks."""
     if not callable(getattr(source, "read", None)):
         raise TypeError("source must be an opened binary stream")
     return _convert(source, os.path.basename(filename), out_path, kind=kind,
                     method=method, include_text=include_text,
                     include_preview=include_preview, source_encoding=source_encoding,
-                    caller=caller, log=log, text_layout=text_layout, chunk_size=chunk_size)
+                    caller=caller, log=log, text_layout=text_layout, chunk_size=chunk_size,
+                    source_label=source_label)
 
 
 def dispatch_ocr(in_path, out_path, *, filename=None,
@@ -267,7 +268,7 @@ def dispatch_ocr(in_path, out_path, *, filename=None,
     except (OSError, ValueError, RuntimeError) as exc:
         raise ManagerError(f"{name}: {exc}") from exc
 
-    job = pipeline.finalize_job(job)
+    job = finish.finalize_job(job)
     pages = job["pages"]
     counts = job.get("counts") or {}
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)

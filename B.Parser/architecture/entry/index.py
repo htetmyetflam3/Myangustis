@@ -11,11 +11,11 @@ The three stages are exposed separately for callers that want to parse many
 files and write later:
 
     init_input       path, bytes or stream -> prepared temporary input (stage 1)
-    parse_decoding   prepared input -> per-page text + layout (stage 2)
-    write_output_file page texts     -> .txt / .docx / .pdf  (stage 3)
+    parse_decoding   prepared input -> marked-up page strings (stage 2)
+    write_output_file page strings  -> .txt / .docx / .pdf + metadata (stage 3)
 
 Input preparation collects files and streams in bounded chunks. PDF decoding
-indexes objects on disk; encrypted and object-stream PDFs require a pypdf rewrite.
+indexes objects on disk; encrypted and object-stream PDFs are rewritten by qpdf.
 
 Nothing here imports or executes JavaScript. The only share with the JS
 parser is data (see :mod:`myangustis_parser.resources.maps`) and the optional
@@ -25,6 +25,9 @@ JSON job contract (:mod:`interop`).
 from __future__ import annotations
 
 import os
+import threading
+from functools import wraps
+from pathlib import Path
 
 from myangustis_parser.workflow import requested
 from myangustis_parser.entry import manager
@@ -45,6 +48,18 @@ __all__ = [
 ]
 
 
+_conversion_lock = threading.Lock()
+
+
+def _serial_conversion(function):
+    @wraps(function)
+    def locked(*args, **kwargs):
+        with _conversion_lock:
+            return function(*args, **kwargs)
+    return locked
+
+
+@_serial_conversion
 def convert(source, out_path, *, kind=None, filename=None, method=None,
             include_text=False, source_encoding="auto",
             text_layout=None, log=None):
@@ -56,34 +71,39 @@ def convert(source, out_path, *, kind=None, filename=None, method=None,
     ``ocrPages``...). An image path (``.png``/``.jpg``/``.tif``/``.webp``...)
     is the OCR lane: one page of recognised text.
     """
+    if not out_path:
+        raise ValueError('output path is required')
+    if not Path(out_path).suffix:
+        out_path = str(out_path) + '.txt'
     if isinstance(source, (bytes, bytearray, memoryview)):
         name = filename or {"docx": "input.docx", "ocr": "input.png"}.get(kind, "input.pdf")
         return dispatch_bytes(source, name, out_path, kind=kind, method=method,
                               include_text=include_text,
                               source_encoding=source_encoding,
-                              text_layout=text_layout, log=log)
+                              text_layout=text_layout, log=log,
+                              source_label=filename or 'upload')
     if callable(getattr(source, "read", None)):
         if not filename:
             raise ValueError("filename is required for streams")
         return manager.dispatch_stream(source, out_path, filename=filename, kind=kind,
                                        method=method, include_text=include_text,
-                                       source_encoding=source_encoding, text_layout=text_layout, log=log)
+                                       source_encoding=source_encoding, text_layout=text_layout, log=log,
+                                       source_label=filename)
     path = manager.resolve_path(source)
     if not path.is_file():
         raise ManagerError(f"Input not found: {path}")
     return dispatch_path(path, out_path, kind=kind, filename=filename,
                          method=method, include_text=include_text,
                          source_encoding=source_encoding,
-                         text_layout=text_layout, log=log)
+                         text_layout=text_layout, log=log,
+                         source_label=str(filename or source))
 
 
 def parse_decoding(source, *, kind=None, filename=None,
                    source_encoding="auto", text_layout=None, log=None):
-    """Stage 2: input -> ``{"pages": [...], "counts": {...}, ...}``.
+    """Stage 2: return finished marked-up pages, reports, counts and OCR pages.
 
-    Each page is finished before it is returned, with text, markup and,
-    for PDF input, layout (``lines``/``wh``/``has_img``). The returned
-    dict can be handed to :func:`write_output_file` later or elsewhere.
+    Pass ``result['pages']`` to :func:`write_output_file` to render them later.
     """
     if isinstance(source, PreparedInput):
         name = filename or source.filename
@@ -99,16 +119,17 @@ def parse_decoding(source, *, kind=None, filename=None,
         if not source.is_file():
             raise ManagerError(f"Input not found: {source}")
         name = filename or source.name
-    return parse_job(source, os.path.basename(name), kind=kind,
-                     source_encoding=source_encoding, text_layout=text_layout, log=log)
+    job = parse_job(source, os.path.basename(name), kind=kind,
+                    source_encoding=source_encoding, text_layout=text_layout, log=log)
+    return {
+        'kind': job['kind'], 'filename': job['filename'],
+        'pages': [page['marked'] for page in job['pages']],
+        'counts': job.get('counts') or {}, 'reports': job.get('reports') or [],
+        'ocrPages': job.get('ocrPages') or [],
+    }
 
 
-def write_output_file(out_path, job):
-    """Stage 3: write a parsed job to ``.txt`` / ``.docx`` / ``.pdf``.
-
-    Never re-opens the source document and never re-runs detection, so the
-    same parse can be written several times without paying for the parse again.
-    """
-    written, _ = requested.write_output_file(
-        out_path, job["pages"], counts=job.get("counts"), filename=job.get("filename") or "")
-    return written
+def write_output_file(pages, out_path, *, source='', source_kind=None, counts=None):
+    """Write marked-up page strings and return output metadata like JS."""
+    return requested.write_marked_output(pages, out_path, source=source,
+                                         source_kind=source_kind, counts=counts)

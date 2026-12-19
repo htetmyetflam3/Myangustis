@@ -12,7 +12,8 @@ import tempfile
 import threading
 from pathlib import Path
 
-from myangustis_parser.entry.index import parse_decoding, write_output_file
+from myangustis_parser.entry import manager
+from myangustis_parser.workflow import requested
 
 _JOBS = {}
 _JOBS_LOCK = threading.Lock()
@@ -82,8 +83,8 @@ def create_app():
         if source_encoding not in ("auto", "unicode", "zawgyi-one"):
             return jsonify({"error": "source_encoding must be auto, unicode, or zawgyi-one"}), 400
         try:
-            parsed = parse_decoding(f.stream, kind=kind, filename=f.filename,
-                                    source_encoding=source_encoding)
+            parsed = manager.parse_job(f.stream, f.filename, kind=kind,
+                                       source_encoding=source_encoding)
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": str(e)}), 400
 
@@ -146,7 +147,9 @@ def create_app():
         try:
             with tempfile.TemporaryDirectory(prefix="myangustis-finalize-") as directory:
                 target = Path(directory) / f"output.{fmt}"
-                write_output_file(target, job["parsed"])
+                parsed = job['parsed']
+                requested.write_output_file(target, parsed['pages'], counts=parsed.get('counts'),
+                                            filename=parsed.get('filename') or '')
                 payload = target.read_bytes()
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": str(e)}), 400
