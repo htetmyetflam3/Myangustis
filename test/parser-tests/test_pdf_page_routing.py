@@ -72,8 +72,8 @@ class PageRoutingTests(unittest.TestCase):
                 self.assertEqual(result['reports'][0]['category'], 'UNICODE')
                 self.assertEqual(result['reports'][0]['text_path'], 'zawcode')
 
-    def test_registered_unicode_font_prevents_rabbit_reconversion(self):
-        text = 'ေြက' * 7
+    def test_registered_unicode_font_uses_zawcode_on_order_evidence(self):
+        text = 'ာ်ာကေိာြချဦဉေဦသေရာြငိဂဉဉ့ပဂ့ရ'
         mapping = tounicode([(b'01', text.encode('utf-16-be').hex().encode())])
         fonts = {10: b'<< /Type /Font /Subtype /TrueType /BaseFont /Pyidaungsu-Bold /ToUnicode 11 0 R >>',
                  11: (b'<< >>', mapping)}
@@ -82,9 +82,25 @@ class PageRoutingTests(unittest.TestCase):
 
         result = process_pdf_bytes(pdf, detector=object())
         report = result['reports'][0]
-        self.assertEqual(report['decision'], 'pass-through')
-        from myangustis_parser.workflow.finish import finish_pdf_page
-        self.assertEqual(finish_pdf_page(text, unicode_font=True)['finished'], text)
+        self.assertEqual(report['decision'], 'zawcode')
+        from myangustis_parser.normalize.judgement import judge_page_lines
+        from myangustis_parser.workflow.finish import finish_pdf_page, zawcode_slot_candidate
+        evidence = judge_page_lines([text], zawcode_slot_candidate)
+        self.assertGreater(evidence['spaceBroken'], 0)
+        finished = finish_pdf_page(text, unicode_font=True)
+        self.assertEqual(finished['decision'], 'zawcode')
+        self.assertNotEqual(finished['finished'], text)
+
+    def test_unicode_font_joins_pdf_spaces_before_dependent_marks(self):
+        text = 'ကွန်ပ ျူတာ'
+        mapping = tounicode([(b'01', text.encode('utf-16-be').hex().encode())])
+        fonts = {10: b'<< /Type /Font /Subtype /TrueType /BaseFont /Pyidaungsu-Bold /ToUnicode 11 0 R >>',
+                 11: (b'<< >>', mapping)}
+        content = b'BT /F 12 Tf 1 0 0 1 10 700 Tm <01> Tj ET'
+        pdf = simple_page_pdf({'F': 10}, content, fonts=fonts)
+
+        result = process_pdf_bytes(pdf, detector=object())
+        self.assertEqual(result['reports'][0]['base'], 'ကွန်ပျူတာ')
 
     def test_page_tree_preserves_generations_deduplicates_and_rejects_cycles(self):
         from myangustis_parser.extract.pdf_extract import collect_pages, find_root_pages

@@ -10,6 +10,9 @@ from myangustis_parser.normalize.cleanup import cleanup_text, normalize_phase2, 
 from myangustis_parser.normalize import legacy_ascii, legacy_order
 from myangustis_parser.normalize.rabbit import Rabbit
 
+_SPLIT_MARK_SPACE = re.compile(
+    r'(?<=[\u1000-\u109f]) +(?=[' + re.escape(''.join(mm_score.MARKS)) + r'])')
+
 
 def decide(text, *, source, parsing_path='font-cmap', zawgyi_codepage=False,
            already_zawcode=False, source_encoding='auto'):
@@ -92,18 +95,32 @@ def finish_pdf_page(text, *, parsing_path='font-cmap', zawgyi_codepage=False,
                     source_encoding='auto', legacy_layout=None, unicode_font=False):
     """Finish a decoded PDF page.
 
-    A registered Unicode face is positive source-encoding evidence: its
-    ToUnicode/font mappings already yield Unicode, so text-shape heuristics
-    must not send the same characters through Rabbit a second time.
+    A registered Unicode face identifies the decoded character set, not the
+    order of its Myanmar marks. PDF extraction can also leave literal spaces
+    between a Myanmar base and its dependent marks; join those broken clusters
+    before judging and finishing. If enough ZawCode slot evidence remains,
+    apply that ordering even when other spacing evidence is present.
     """
     if parsing_path not in ('font-cmap', 'legacy'):
         raise ValueError('Unknown parsing path')
     if source_encoding not in ('auto', 'unicode', 'zawgyi-one'):
         raise ValueError('Unknown source encoding')
+    if unicode_font and source_encoding != 'zawgyi-one':
+        # Burmese marks cannot begin a new syllable. A literal extraction space
+        # immediately before one is a broken glyph run, not a word separator.
+        text = _SPLIT_MARK_SPACE.sub('', text)
     swap = (lambda value: value) if zawgyi_codepage else zawcode_slot_candidate
     evidence = judgement.judge_page_lines(text.split('\n'), swap)
-    decision = ('pass-through' if unicode_font and source_encoding != 'zawgyi-one' else
-                judgement.select_page_decision(evidence, parsing_path, zawgyi_codepage))
+    unicode_zawcode = (unicode_font and source_encoding != 'zawgyi-one'
+                       and not evidence['aligned']
+                       and evidence['candidateSlots'] >= judgement.ZAWCODE_MIN_SLOTS)
+    if unicode_zawcode:
+        # ``spaceBroken`` can be inflated by PDF text fragments that draw marks
+        # separately. A registered Unicode face plus enough changed slots is
+        # stronger evidence for ZawCode than that layout-only signal.
+        decision = 'zawcode'
+    else:
+        decision = judgement.select_page_decision(evidence, parsing_path, zawgyi_codepage)
     if decision == 'pass-through':
         finished = text
     elif decision == 'legacy':
