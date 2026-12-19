@@ -10,11 +10,14 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 import pyarrow.parquet as pq
 from myangustis_parser.workflow import remote_queue
 import systemd_lib
 
-ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('independent_parser_main', ROOT / 'B.Parser/main.py')
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
