@@ -11,10 +11,13 @@ territory to restore.
 import fs from "node:fs";
 import { containsMyanmar, hasOnlyZawgyiFonts, hasOnlyUnicodeFonts } from "../../@rule/detect.js";
 import { Rabbit } from "../../@rule/rabbit.js";
-import { orderText } from "../../@postprocess/beautify/clean.js";
-import { instructionLane } from "../../@rule/judgement.js";
+import { cleanupText, normalizePhase2, orderText } from "../../@postprocess/beautify/clean.js";
+import { arrangeZawCodeOrder, zawcodeSlotCandidate } from "../../@postprocess/beautify/zawcode-order.js";
+import { arrangeLegacyOrder } from "../../@rule/legacy-order.js";
+import { instructionLane, judgePageLines, selectPageDecision } from "../../@rule/judgement.js";
 import { scoreText } from "../../@rule/mm-score.js";
-export { instructionLane };
+import { scanText } from "../../@postprocess/init.js";
+export { instructionLane, orderZawgyi, orderUnicode };
 import { countImpossiblePairs } from "../../@postprocess/init.js";
 import { WININNWA_LEGACY_CODE_PAGE } from "../pdf/method/legacy/codepage-registry.js";
 import {
@@ -25,6 +28,52 @@ import { legacyLayoutForFont } from "../pdf/method/legacy/codepage-names.js";
 import { agentAdvisory } from "../../../../A.Engine/public/advisory.js";
 
 const PARSER_CHAIN_DOOR = "ParserManager";
+
+// The reference finishing API is shared by DOCX chunks and PDF pages. Keep
+// stage 1.1 (the lane rule) separate from phase 2 (normalizePhase2): the
+// latter is global, including OCR, pass-through and unknown text.
+export function decide(text, {
+  source, parsingPath = "font-cmap", zawgyiCodepage = false,
+  alreadyZawcode = false, sourceEncoding = "auto",
+} = {}) {
+  if (!["parse", "ocr"].includes(source)) throw new TypeError("source must be 'parse' or 'ocr'");
+  if (!["font-cmap", "legacy"].includes(parsingPath)) throw new TypeError("Unknown parsing path");
+  if (!["auto", "unicode", "zawgyi-one"].includes(sourceEncoding)) {
+    throw new TypeError("Unknown source encoding");
+  }
+  const score = scoreText(text);
+  if (source === "ocr") return ["ocr", score];
+  if (sourceEncoding === "unicode") return ["pass-through", score];
+  if (sourceEncoding === "zawgyi-one") return ["rabbit", score];
+  if (alreadyZawcode) return ["pass-through", score];
+  const evidence = judgePageLines(String(text ?? "").split("\n"),
+    zawgyiCodepage ? (line) => line : zawcodeSlotCandidate);
+  return [selectPageDecision(evidence, parsingPath, { zawgyiCodepage }), score];
+}
+
+export function applyDecision(text, decision, { legacyLayout = null } = {}) {
+  const value = String(text ?? "");
+  if (decision === "ocr" || decision === "pass-through") return value;
+  if (decision === "rabbit") return Rabbit.zg2uni(value);
+  if (decision === "zawcode") return arrangeZawCodeOrder(value);
+  if (decision === "legacy") return arrangeLegacyOrder(value, { layout: legacyLayout });
+  throw new TypeError(`Unknown Parser decision: ${decision}`);
+}
+
+export const ordered = (text) => orderText(text);
+export const cleanPage = (text) => normalizePhase2(text);
+export const clean = (text) => cleanupText(orderText(text));
+
+export function finishText(text, options = {}) {
+  const [decision, score] = decide(text, options);
+  const base = applyDecision(text, decision, options);
+  const cleaned = cleanPage(base);
+  return { decision, score, base, clean: cleaned, scan: scanText(cleaned) };
+}
+
+export function finalizedOutput(text, decision) {
+  return [text, cleanPage(text)];
+}
 
 export function adviseParserMiddleChain(api) {
   if (process.env.MYANGUSTIS_CHAIN_DOOR === PARSER_CHAIN_DOOR) return;
@@ -233,10 +282,26 @@ export function buildFinalPages(job, applyCleanup) {
   for (let i = 0; i < len; i += 1) {
     const pg = job.pages[i] ?? {};
     const rep = job.reports[i] ?? {};
+    if (job.kind === "pdf" && pg._ocrSupplied) {
+      // OCR replaces only page text. Keep the original geometry for markup,
+      // then apply the same global phase-2 cleanup to the OCR text itself.
+      const text = applyCleanup ? cleanPage(pg.text ?? "") : (pg.text ?? "");
+      out.push(pageToMarkup({ ...pg, text }));
+      continue;
+    }
     const cleaned = applyCleanup && rep.clean != null;
     const text = cleaned ? rep.clean : (pg.text ?? rep.base ?? "");
-    out.push(!cleaned && Array.isArray(pg.lines) && pg.lines.length
-      ? pageToMarkup({ ...pg, text })
+    let lines = pg.lines;
+    if (cleaned && Array.isArray(lines)) {
+      lines = lines.map(line => {
+        if (!Array.isArray(line)) return line;
+        const converted = [...line];
+        converted[3] = cleanPage(converted[3] ?? "");
+        return converted;
+      });
+    }
+    out.push(Array.isArray(lines) && lines.length
+      ? pageToMarkup({ ...pg, text, lines })
       : pg.marked ? markedTextToMarkup(text) : textToMarkup(text));
   }
   return out;

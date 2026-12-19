@@ -121,7 +121,8 @@ export class FontDecoder {
       }
     }
     this._conflictingSpaceMap = false;
-    if (this.doc.kind === "font" && this.isCid && this.toUnicode && this.ownGids.direct?.size) {
+    const directGids = this.ownGids.direct ?? this.ownGids;
+    if (this.doc.kind === "font" && this.isCid && this.toUnicode && directGids.size) {
       let contradictions = 0;
       const groups = this.toUnicode.byWidth || new Map([[2, this.toUnicode]]);
       for (const [width, entries] of groups) {
@@ -129,7 +130,7 @@ export class FontDecoder {
           if (value !== " ") continue;
           const cid = this.cmap.cidFor(code, width);
           const gid = this.gidFor(cid);
-          const cp = this.ownGids.direct.get(gid);
+          const cp = directGids.get(gid);
           if (cp !== undefined && !SPACE_CODES.has(cp)) contradictions += 1;
         }
       }
@@ -147,6 +148,10 @@ export class FontDecoder {
     this._unicodeCidInLegacyDocument = this.doc.kind === "legacy" && this.isCid
       && this.zawcodeGlyphs === null && mappings.length >= 8 && myanmarMappings >= 4
       && myanmarMappings * 2 >= mappings.length && spaceMappings * 2 < mappings.length;
+  }
+
+  get conflictingSpaceMap() {
+    return this._conflictingSpaceMap;
   }
 
   get parsingPath() {
@@ -237,7 +242,7 @@ export class FontDecoder {
     if (this.doc.map === IDENTITY) return mapCode(IDENTITY, key);
     if (this.doc.keyKind === "gid" && this.ownGids.size) {
       const hit = this.ownGids.get(key);
-      if (hit !== undefined) return typeof hit === "number" ? pyChr(hit) : hit;
+      if (hit !== undefined) return typeof hit === "number" ? mapCode(new Map([[0, hit]]), 0) : hit;
 
 
 
@@ -331,18 +336,19 @@ export class FontDecoder {
     }
     const tu = this._trustedToUnicode;
     const hit = this._toUnicodeForCode(tu, code, width);
-    if (this.isCid && this.doc.kind === "font" && this._conflictingSpaceMap) {
-      // Reuse the existing font-cmap parser for this resource when its
-      // ToUnicode map is dominated by contradictory space mappings. Do not
-      // invent a new direct encoding or use a different font's glyph IDs.
+    // A contradictory space map is a recovery hint for the entries that are
+    // actually blanked to spaces. It is not a replacement map for the font:
+    // subset cmaps can contain private-use glyph IDs which must not overwrite
+    // a valid ToUnicode mapping (including Myanmar CIDs).
+    if (this._conflictingSpaceMap && hit === " ") {
       const localCid = cid === null ? code : cid;
       const gid = this.gidFor(localCid);
       if (!this.ownGids.ambiguous?.has(gid)) {
         const local = this._docLookup(gid, localCid);
-        if (local !== null) return local;
+        if (local !== null && local !== undefined) return local;
       }
     }
-    if (hit !== undefined) return hit;
+    if (hit !== undefined && hit !== null) return hit;
     if (!this.isCid) {
       const bridged = this._legacyLookup(code);
       if (bridged !== null) return bridged;
@@ -360,6 +366,10 @@ export class FontDecoder {
 
   decode(data, { useConfirmed = true, skipUnknown = false } = {}) {
     if (!data) return "";
+    if (Buffer.isBuffer(data) || data instanceof Uint8Array) data = Buffer.from(data).toString("latin1");
+    else if (data instanceof ArrayBuffer) data = Buffer.from(new Uint8Array(data)).toString("latin1");
+    else if (typeof data !== "string") data = String(data);
+    if (!data.length) return "";
     if (isUnresolvedLegacyFont(this.baseFont)) {
       if (skipUnknown) return "";
       // Keep raw character codes visible rather than applying a different

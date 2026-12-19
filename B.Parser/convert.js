@@ -1,7 +1,7 @@
 /*
 The ONE door of B.Parser. This is the only file a caller needs.
 
-  convert(input, outputPath) -> { file, from, to, pages, counts, ... }
+  convert(input, outputPath) -> { file, from, to, pages, counts, ocrPages, ... }
 
     input      a file path (string), or { path }, or { bytes, filename }
                (bytes = Buffer / Uint8Array / async byte stream)
@@ -49,7 +49,9 @@ export async function convert(input, outputPath, options = {}) {
   }
 }
 
-async function convertSerialised(input, outputPath, { caller = "owner", log = () => {} } = {}) {
+async function convertSerialised(input, outputPath, {
+  caller = "owner", log = () => {}, sourceEncoding = "auto",
+} = {}) {
   if (!outputPath || typeof outputPath !== "string") {
     throw new TypeError("convert: outputPath is required (its extension picks pdf/docx/txt)");
   }
@@ -69,11 +71,11 @@ async function convertSerialised(input, outputPath, { caller = "owner", log = ()
   // 2) parse -> marked-up page strings
   let parsed;
   if (prepared.kind === "pdf") {
-    parsed = await parseDecoding({ kind: "pdf", source: prepared.path, filename, log });
+    parsed = await parseDecoding({ kind: "pdf", source: prepared.path, filename, log, sourceEncoding });
   } else if (prepared.kind === "ocr") {
-    parsed = await parseDecoding({ kind: "ocr", source: prepared.path, filename, log });
+    parsed = await parseDecoding({ kind: "ocr", source: prepared.path, filename, log, sourceEncoding });
   } else if (prepared.kind === "docx") {
-    parsed = await parseDecoding({ kind: "docx", source: prepared.path, filename, log });
+    parsed = await parseDecoding({ kind: "docx", source: prepared.path, filename, log, sourceEncoding });
   } else {
     throw new Error(`convert: "${prepared.kind}" input is prepared but conversion is not wired for it yet`);
   }
@@ -86,5 +88,5 @@ async function convertSerialised(input, outputPath, { caller = "owner", log = ()
     log,
   });
 
-  return { ...written, counts: parsed.counts };
+  return { ...written, counts: parsed.counts, ocrPages: parsed.ocrPages ?? [] };
 }

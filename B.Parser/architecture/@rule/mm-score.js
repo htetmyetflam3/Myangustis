@@ -137,38 +137,77 @@ export function scoreText(text) {
   };
 }
 
-export function markOrderAligned(text) {
+const SPACE_OR_NEWLINE = new Set([
+  " ", "\u00a0", "\u1680", "\u2000", "\u2001", "\u2002", "\u2003",
+  "\u2004", "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+  "\u202f", "\u205f", "\u3000", "\n",
+]);
+
+// One walker supplies both pieces of page evidence. A separator ends a mark
+// run: it is not a gap to skip. A mark at the start of the next run is a
+// spacing fault (its base was separated), not an out-of-order attached mark.
+// Keeping those counts separate prevents a spacing fault from becoming a
+// ZawCode slot signature.
+function walkMarkRuns(text) {
   let attached = false;
   let precedingMarks = false;
+  let strandedRun = false;
   let previous = -1;
+  let runStart = true;
+  let stranded = 0;
   for (const ch of String(text ?? "")) {
-    if (ch === " " || SPACE_SEPARATOR.test(ch)) continue;
+    if (SPACE_OR_NEWLINE.has(ch)) {
+      attached = false;
+      precedingMarks = false;
+      strandedRun = false;
+      previous = -1;
+      runStart = true;
+      continue;
+    }
     if (isUnicodeBase(ch)) {
-      if (!attached && precedingMarks) return false;
+      if (!attached && precedingMarks) return [false, stranded];
       attached = true;
       precedingMarks = false;
+      strandedRun = false;
       previous = -1;
+      runStart = false;
       continue;
     }
     if (ch === ASAT || UNICODE_MARK_ORDER.has(ch)) {
       if (!attached) {
+        if (runStart || strandedRun) {
+          strandedRun = true;
+          runStart = false;
+          stranded += 1;
+          continue;
+        }
         precedingMarks = true;
         continue;
       }
-      // Asat can follow the consonant, medial ya, or aa; NFC can also place
-      // it after dot below. It therefore retains the preceding position.
+      // Asat retains the previous position because NFC can place it after
+      // dot below.
       if (ch === ASAT) {
         if (previous < 0) previous = 0;
         continue;
       }
       const priority = UNICODE_MARK_ORDER.get(ch);
-      if (priority < previous) return false;
+      if (priority < previous) return [false, stranded];
       previous = priority;
       continue;
     }
     attached = false;
     precedingMarks = false;
+    strandedRun = false;
     previous = -1;
+    runStart = false;
   }
-  return true;
+  return [true, stranded];
+}
+
+export function markOrderAligned(text) {
+  return walkMarkRuns(text)[0];
+}
+
+export function spaceBrokenMarks(text) {
+  return walkMarkRuns(text)[1];
 }

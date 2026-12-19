@@ -81,6 +81,9 @@ function readSubtable(sub, out) {
     for (let j = 0; j < segCount; j += 1) {
       if (starts[j] === 0xffff) continue;
       for (let c = starts[j]; c <= ends[j]; c += 1) {
+        // UTF-16 surrogate code points are not Unicode scalar values and
+        // must not become glyph/text mappings.
+        if (c >= 0xd800 && c <= 0xdfff) continue;
         let gid;
         if (ranges[j] === 0) {
           gid = (c + deltas[j]) & 0xffff;
@@ -129,8 +132,9 @@ function readSubtable(sub, out) {
     const entryCount = sub.readUInt16BE(8);
     for (let j = 0; j < entryCount; j += 1) {
       if (10 + j * 2 + 2 > sub.length) break;
+      const code = firstCode + j;
       const gid = sub.readUInt16BE(10 + j * 2);
-      if (gid) out.set(firstCode + j, gid);
+      if (gid && !(code >= 0xd800 && code <= 0xdfff)) out.set(code, gid);
     }
   } else if (fmt === 12) {
     if (sub.length < 16) return 0;
@@ -142,7 +146,10 @@ function readSubtable(sub, out) {
       const ec = sub.readUInt32BE(go + 4);
       const sg = sub.readUInt32BE(go + 8);
       go += 12;
-      for (let c = sc; c <= ec; c += 1) out.set(c, sg + (c - sc));
+      if (ec < sc || ec > 0x10ffff || ec - sc > 0x100000) continue;
+      for (let c = sc; c <= ec; c += 1) {
+        if (!(c >= 0xd800 && c <= 0xdfff)) out.set(c, sg + (c - sc));
+      }
     }
   }
   return out.size;
