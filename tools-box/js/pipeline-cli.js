@@ -260,11 +260,12 @@ async function convertLocalParserFile(source, options, outputOverride = null) {
       counts: parsed.counts,
     });
 
-    // The unknown-context scan the Parser has always left beside its output:
-    // every parsed page goes through the hash-free POS bridge, and only the
-    // broken token contexts are written out. This remains advisory; callers
-    // that need scan-before-publish can use writeOutputFile's scan option.
-    const posScan = await writeUnknownSidecar(written.file, parsed.pages);
+    // writeOutputFile has already performed the default scan before atomic
+    // publication. Format that same report as the CLI's advisory sidecar;
+    // do not run a second Engine POS pass after the file is published.
+    const posScan = await writeUnknownSidecar(
+      written.file, parsed.pageRecords ?? parsed.pages, written.posScan,
+    );
     return {
       caller: 'local',
       file: written.file,
@@ -368,21 +369,25 @@ async function localParser(source, options) {
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
 }
 
-// Run the POS scan over the parsed pages and write <output>.unknown.txt.
-// The report is advisory: a scan failure never fails the conversion.
-async function writeUnknownSidecar(file, pages) {
+// Write <output>.unknown.txt. Normally the scan report was already produced
+// by writeOutputFile before publication; the scanner fallback remains for
+// callers that explicitly compose this helper without that report.
+// Report formatting is advisory: a sidecar write failure never fails conversion.
+async function writeUnknownSidecar(file, pages, existingScan = null) {
   try {
-    const { PosScanner } = await import('../../B.Parser/architecture/@postprocess/init.js');
     const reportFile = `${file}.unknown.txt`;
-    const scanner = new PosScanner({ directory: path.dirname(file) });
-    let scan;
-    try {
-      (pages ?? []).forEach((page, index) => {
-        scanner.writePage(index + 1, [typeof page === 'string' ? page : page?.text ?? '']);
-      });
-      scan = await scanner.finish();
-    } finally {
-      await scanner.close();
+    let scan = existingScan;
+    if (!scan) {
+      const { PosScanner } = await import('../../B.Parser/architecture/@postprocess/init.js');
+      const scanner = new PosScanner({ directory: path.dirname(file) });
+      try {
+        (pages ?? []).forEach((page, index) => {
+          scanner.writePage(index + 1, [typeof page === 'string' ? page : page?.text ?? '']);
+        });
+        scan = await scanner.finish();
+      } finally {
+        await scanner.close();
+      }
     }
     const body = scan.memory.map(entry => [
       `Page ${entry.page ?? '?'}, line ${entry.line}`,
