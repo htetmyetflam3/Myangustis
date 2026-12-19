@@ -2,7 +2,8 @@
 (parse) run: the parsing door at the top of @parse. Imports the two
 decoding branches (pdf runtime/source, docx/source) and the shared
 finishing (runtime/finish.js), and returns the parsed result:
-one marked-up string per page, plus counts and reports.
+marked-up page strings plus self-contained pageRecords, plain-text content,
+counts, reports, changes and metadata.
 
 Parsing ends here. Output writing is NOT called from parse: the
 caller takes this result and hands it to requested.js (the output
@@ -13,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { streamPdfPages, collectPdfResult } from "./runtime/source.js";
 import { processDocxBytes } from "./docx/source.js";
-import { buildFinalPages, finishText } from "./runtime/finish.js";
+import { finalizeJob, finishText } from "./runtime/finish.js";
 
 // OCR is loaded lazily: the engine (tesseract + canvas) is heavy and most
 // parses never need it.
@@ -112,7 +113,7 @@ export async function parseDecoding(options = {}) {
     throw new TypeError("Unknown source encoding");
   }
   let job;
-  let ocrPages = [];
+  let ocrPages;
   if (kind === "pdf") {
     const reports = [];
     const [, npages, pageIter] = streamPdfPages(source, log, { sourceEncoding });
@@ -152,12 +153,24 @@ export async function parseDecoding(options = {}) {
   } else {
     throw new TypeError("parseDecoding: kind must be pdf, docx or ocr");
   }
+  const finalized = finalizeJob(job, { applyCleanup: true });
+  const pageRecords = finalized.pages;
   return {
     kind,
     filename: job.filename ?? filename,
-    pages: buildFinalPages(job, true),
+    // `pages` remains the historical marked-string array. `pageRecords`
+    // exposes the self-contained Python-style records, including PDF layout.
+    pages: pageRecords.map((page) => page.marked),
+    pageRecords,
+    content: finalized.content,
     counts: job.counts ?? {},
     reports: job.reports ?? [],
+    changes: job.changes ?? [],
+    metadata: job.metadata ?? {},
+    sourceEncoding,
     ocrPages,
+    ...(job.npages !== undefined ? { npages: job.npages } : {}),
+    ...(job.encodingPath ? { encodingPath: job.encodingPath } : {}),
+    ...(job.pageWarnings?.length ? { pageWarnings: job.pageWarnings } : {}),
   };
 }

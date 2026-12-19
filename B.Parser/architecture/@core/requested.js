@@ -1,21 +1,20 @@
 /*
 (output/requested) The requested file creator - last link of the chain.
 This door wraps the PDF and DOCX writers and the plain TXT writer. It accepts
-either the page array returned by parseDecoding or the complete parsed result,
-so a parse can be rendered more than once without reading the source again.
+either the page array/records returned by parseDecoding or the complete parsed
+result, so a parse can be rendered more than once without reading the source again.
 
 Rendering always goes to a scratch file beside the destination. The destination
-is replaced with rename only after rendering (and, when requested, the POS scan)
-has succeeded. Thus a rendering failure, or a throwing requested scan failure,
-leaves an existing output untouched. The default remains the historical
-advisory/no-POS writer;
-scan: true opts into scan-before-publish, with bindEngine available for tests
-and embedders that provide their own Engine bridge.
+is replaced with rename only after rendering and any enabled POS scan have
+succeeded. Thus a rendering failure, or a throwing scan failure, leaves an
+existing output untouched. The default mirrors Python's render -> POS scan ->
+atomic publish lifecycle; scan: false is an explicit compatibility escape
+hatch. bindEngine can supply an Engine bridge for tests and embedders.
 */
 import fs from "node:fs";
 import path from "node:path";
 import { writePdf } from "../@output/pdf/write.js";
-import { writeDocxMarkup } from "../@output/docx/write.js";
+import { writeDocxLayout, writeDocxMarkup } from "../@output/docx/write.js";
 import { stripMarkup } from "../@output/helper/markup.js";
 import { normalizeOutputType } from "../@output/helper/output-type.js";
 import { MAX_PAGES, MAX_TEXT_CHARS } from "../@entry/helper/limit.js";
@@ -36,8 +35,17 @@ function header(source, pages, counts) {
   ].join("\n") + "\n\n";
 }
 
+function pageMarkup(page) {
+  if (typeof page === "string") return page;
+  return String(page?.marked ?? page?.text ?? "");
+}
+
 function pageText(page) {
-  return typeof page === "string" ? page : String(page?.text ?? "");
+  // POS consumes plain text, not the writer's inline markup. Page records
+  // already carry raw text; legacy marked strings are stripped here.
+  return typeof page === "string"
+    ? stripMarkup(page)
+    : String(page?.text ?? stripMarkup(pageMarkup(page)));
 }
 
 async function scanPages(pages, { directory, bindEngine }) {
@@ -63,16 +71,20 @@ export async function writeOutputFile(pagesOrResult, outPath, options = {}) {
     throw new TypeError("requested: output path is required");
   }
   const parsed = pagesOrResult && !Array.isArray(pagesOrResult)
-    && Array.isArray(pagesOrResult.pages) ? pagesOrResult : null;
-  const pages = parsed ? parsed.pages : pagesOrResult;
+    && (Array.isArray(pagesOrResult.pages) || Array.isArray(pagesOrResult.pageRecords))
+    ? pagesOrResult : null;
+  // Prefer self-contained records when a parsed result supplies them, while
+  // accepting the historical marked-string array on its own.
+  const pages = parsed ? (parsed.pageRecords ?? parsed.pages) : pagesOrResult;
   const {
     source = parsed?.filename ?? "",
     sourceKind = parsed?.kind ?? null,
     counts = parsed?.counts ?? {},
     log = () => {},
-    scan = false,
+    scan = true,
     scanOnError = "throw",
     bindEngine = null,
+    docxLayout = undefined,
   } = options;
   if (!["throw", "warn"].includes(scanOnError)) {
     throw new TypeError("requested: scanOnError must be throw or warn");
@@ -82,13 +94,16 @@ export async function writeOutputFile(pagesOrResult, outPath, options = {}) {
   let ext = path.extname(out).toLowerCase().replace(/^\./, "");
   if (!ext) { ext = "txt"; out += ".txt"; }
   const to = normalizeOutputType(ext); // throws on anything but pdf/docx/txt
+  const useDocxLayout = docxLayout === undefined
+    ? ["1", "true", "yes", "on"].includes(String(process.env.PRASER_DOCX_LAYOUT ?? "").toLowerCase())
+    : Boolean(docxLayout);
 
   const norm = (Array.isArray(pages) ? pages : []).map((p) =>
-    typeof p === "string" ? { text: p } : (p ?? { text: "" }));
+    typeof p === "string" ? { text: stripMarkup(p), marked: p } : (p ?? { text: "" }));
   if (norm.length > MAX_PAGES) throw new Error("Output exceeds the page cap");
   let textChars = 0;
   for (const p of norm) {
-    textChars += String(p.text ?? "").length;
+    textChars += pageText(p).length;
     if (textChars > MAX_TEXT_CHARS) throw new Error("Output text exceeds the character cap");
   }
 
@@ -100,13 +115,13 @@ export async function writeOutputFile(pagesOrResult, outPath, options = {}) {
   try {
     if (to === "txt") {
       let body = header(source, norm, counts);
-      norm.forEach((p, i) => { body += `--- Page ${i + 1} ---\n${stripMarkup(p.text ?? "")}\n\n`; });
+      norm.forEach((p, i) => { body += `--- Page ${i + 1} ---\n${stripMarkup(pageMarkup(p))}\n\n`; });
       fs.writeFileSync(staged, body, "utf8");
     } else if (to === "docx") {
-      // Pages are marked-up strings; the writer renders the markup.
-      await writeDocxMarkup(staged, norm.map((p) => p.text ?? ""));
+      if (useDocxLayout) await writeDocxLayout(staged, norm, norm.length);
+      else await writeDocxMarkup(staged, norm.map(pageMarkup), norm.length);
     } else {
-      await writePdf(staged, norm.map((p) => p.text ?? ""), {}, source, norm.length, log);
+      await writePdf(staged, norm.map(pageMarkup), {}, source, norm.length, log);
     }
 
     let posScan = null;
@@ -138,7 +153,8 @@ export async function writeOutputFile(pagesOrResult, outPath, options = {}) {
       textChars,
       size: fs.statSync(destination).size,
     };
-    // Preserve the historical result shape for the default no-POS path.
+    // The Python-style default always returns the scan report. An explicit
+    // scan:false compatibility path retains the historical no-POS result.
     if (scan) result.posScan = posScan;
     return result;
   } finally {

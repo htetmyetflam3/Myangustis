@@ -9,20 +9,23 @@ For almost everything, use the one function:
   await convert({ bytes, filename: "in.pdf" }, "out.pdf");
 
 convert() runs the whole chain (take in -> prepare -> parse -> write
-the requested file) and returns { file, from, to, pages, counts, ocrPages }.
+the requested file) and returns file/conversion metadata plus counts,
+ocrPages, metadata, sourceEncoding, and plain-text content. Set
+includeText: false to omit text, includePreview: true to include changes,
+and method: "manual" or "default" to set the reported conversion method.
 
 The stages are also exported individually for callers that need to compose
 them themselves (e.g. parse many files, write later):
   InitInput             stage 1: take a file in and prepare it
   withPreparedInput     scoped stage 1: release scratch after a callback
   releasePreparedInput  explicit cleanup for direct InitInput callers
-  parseDecoding         stage 2: prepared input -> marked-up page strings
+  parseDecoding         stage 2: prepared input -> marked strings + pageRecords + content
   writeOutputFile       stage 3: parsed result -> .pdf / .docx / .txt file
 
 writeOutputFile also accepts the complete parseDecoding result, so the same
 finished pages can be rendered to multiple formats without reopening the
-source. Its optional scan: true mode scans with Engine POS before the atomic
-publication; the default remains the historical no-POS writer.
+source. By default it scans with Engine POS before atomic publication, matching
+Python; scan: false explicitly selects the historical no-POS path.
 
 See MAP.md for the one-page map of this whole directory.
 */

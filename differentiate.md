@@ -1,133 +1,138 @@
-# Parser branch comparison
+# Python ↔ JavaScript parity change checklist
 
-Proofread counterpart of `B.Parser/differentiate.md` from the fetched `python`
-branch. The comparison was made on 2026-12-19 using Python branch head
-`799957d9dc23615f7a7b4e93a4bfefc9b5b63b58` and the JavaScript branch
-`arena/e58ff6e4-myangustis`, based on `main` merge commit
-`bdef6d90a43a78fc902e6c797794db1b8c7d785b`.
+This document is an action checklist, not a claim that the two parsers are
+logically identical. It was rewritten on 2026-12-19 for JavaScript branch
+`arena/504127fb-myangustis`, based on `main` commit
+`636eecba3b91117262d407c78b437d897c2f8e8d`, using Python reference commit
+`799957d9dc23615f7a7b4e93a4bfefc9b5b63b58` and both `differentiate.md`
+checklists.
 
-The older branch names and commit IDs in the Python document are historical
-reference points. This document describes the code inspected for this
-comparison, not a claim that the two parsers produce identical text or have
-equal accuracy.
+**Status labels:** `[done]` means implemented and covered by the JavaScript
+tests listed below. `[needed]` means a real parity task remains. `[decision]`
+means an intentional difference that should not be “fixed” by copying Python
+without a separate requirement.
 
-## Verification scope
+## Completed JavaScript leverage work
 
-- Read the Python input, decoding/orchestration, finishing, POS-scan, output,
-  and publishing stages on `python`.
-- Read the corresponding JavaScript stages on this branch and exercised the
-  new lifecycle with focused regression tests.
-- Ran the JavaScript suites listed under **Validation** below.
-- Did not rerun the Python suite in this JavaScript session and did not run a
-  real-book cross-language accuracy or performance comparison.
+- [x] **Scoped input lifetime:** `withPreparedInput` releases prepared input
+  and PDF/DOCX scratch on success and failure; caller-owned sources remain.
+- [x] **POS-before-publish lifecycle:** `writeOutputFile` and `convert` now
+  render, scan with Engine POS, and atomically publish by default. A throwing
+  scan preserves an existing destination. `scan: false` and
+  `scanOnError: "warn"` remain explicit JavaScript compatibility options.
+- [x] **Plain-text POS input:** legacy marked page strings are stripped before
+  they reach the Engine; markup is not scanned as source text.
+- [x] **Self-contained page records:** `parseDecoding` retains the historical
+  `pages` string array and adds `pageRecords` with text, markup, and optional
+  `lines`, `wh`, `hasImg`, and `images`. `buildFinalPages` derives the legacy
+  array from the same records instead of duplicating finishing logic.
+- [x] **Positioned DOCX output:** `writeDocxLayout` supports Python-style page
+  sections, source dimensions, and per-line coordinates. Select it with
+  `PRASER_DOCX_LAYOUT` or `docxLayout`; markup rendering remains the default.
+- [x] **Finished-job contract:** `buildContent` and `finalizeJob` now provide
+  plain-text content with Python’s DOCX/PDF joining rules, including the
+  OCR-supplied-page rule. `parseDecoding` exposes `content`, `changes`,
+  `metadata`, `sourceEncoding`, and optional `encodingPath`/`pageWarnings`.
+- [x] **Conversion result contract:** `convert` now exposes filename, method,
+  caller, runtime, metadata, source encoding, optional plain `text`, optional
+  preview `changes`, and optional `encodingPath`, while retaining JavaScript
+  file metadata and POS results. `includeText` and `includePreview` control
+  the optional fields.
+- [x] **CLI scan reuse:** the local CLI formats the report produced before
+  publication instead of running a second Engine POS pass afterward.
 
-## Publishing and scratch lifetime
+## What still needs to change in JavaScript
 
-### Python
+### 1. File-backed DOCX member reading `[needed]`
 
-Python renders to a scratch file, scans finished pages with the Engine POS
-stage, and atomically publishes the result. If rendering or scanning fails,
-the destination is not replaced. `init_input` owns a temporary directory and
-removes it on success or failure. The public conversion returns the POS scan
-report with the written-file result.
+Python’s `extract_docx_paragraphs` opens the landed path with
+`zipfile.ZipFile` and reads individual members through `_read_member`.
+JavaScript’s `processDocxBytes` currently reads a landed path into a buffer,
+and `parseDocxParagraphs` uses `readCentralDirectory`/`readEntry` on that
+buffer.
 
-### JavaScript on this branch
+**Required change:** introduce a file-backed ZIP/member reader (or an
+equivalent bounded streaming member reader) for the landed DOCX path. It must
+retain the existing central-directory validation, member-name checks,
+encryption/compression checks, expanded-size and compression-ratio caps,
+ordered text parts, relationships, and image extraction. Merely replacing one
+`readFile` call is not enough to claim this parity item is complete.
 
-`writeOutputFile` now renders TXT, DOCX, and PDF output to a scratch file in
-the destination directory and replaces the destination with an atomic rename.
-A rendering failure therefore cannot truncate an existing destination.
+### 2. Records-first public stage adapter `[needed]` for strict API parity
 
-The default JavaScript writer remains the historical no-POS path for
-compatibility. Passing `scan: true` opts into POS scanning before publication;
-`scanOnError: "throw"` (the default for that mode) preserves the destination
-on scan failure, while `scanOnError: "warn"` keeps the advisory behavior and
-publishes after a warned scan failure. `bindEngine` can supply an Engine bridge.
+Python’s `finalize_job` returns final records in `pages`. JavaScript still
+returns legacy marked strings in `pages` and records in the additional
+`pageRecords` field. The new `content` and `finalizeJob` helpers narrow the
+behavior gap, but do not make the two public stage shapes identical.
 
-`withPreparedInput` is the JavaScript scoped-input counterpart of Python's
-context manager. `convert`, the local CLI, and the integration host use it, so
-prepared input and PDF/DOCX scratch are removed on success and failure. Direct
-callers of `InitInput` can use `releasePreparedInput`, or compose the stages
-inside `withPreparedInput`; a bare `InitInput` call is not automatically
-scoped. The caller-owned source file is never removed.
+**Required change:** if strict interchangeability is required, expose a
+versioned records-first parse/finalize adapter and migrate consumers to it, or
+provide an explicit compatibility mapping. Do not silently change the existing
+`pages` contract; current callers depend on marked strings.
 
-The remaining default-behavior difference is intentional and explicit: Python
-always performs POS scanning before publication, whereas JavaScript only does
-so when `scan: true` is requested.
+### 3. Exact result and writer adapter `[needed]` for strict JSON interchange
 
-## Stage contracts
+`convert` now carries most Python-style fields, but JavaScript still has
+`parserRuntime: "javascript"`, JavaScript file metadata, `scan`/`scanOnError`
+options, `longLines` in POS reports, and the `docxLayout` option. Python’s
+`write_output_file` returns a written path and POS report rather than the
+same result object.
 
-JavaScript `parseDecoding` accepts either the existing `{ kind, source }` form
-or a prepared object returned by `InitInput`. It returns marked-up page
-strings, counts, reports, and `ocrPages`. `writeOutputFile` accepts either
-that page array or the complete parsed result, so the same finished result can
-be written to more than one format without reopening or reparsing the source.
-Its file result still contains JavaScript metadata such as MIME type and size.
+**Required change:** define and test an explicit adapter/version for callers
+that require identical JSON. Keep the richer JavaScript result as a compatible
+superset unless a breaking API version is approved.
 
-Python `parse_decoding` accepts prepared input and returns page records with
-text, markup, and optional layout. Its `write_output_file` returns the written
-path, and its conversion also reports the POS scan. The interfaces are related
-but are not interchangeable.
+### 4. Cross-language validation `[needed]` before an equivalence claim
 
-## Optional PDF layout in DOCX
+The JavaScript tests validate the implemented lifecycle and contracts, but no
+Python suite was run in this session and no real-book cross-language accuracy
+or performance comparison was performed.
 
-Python retains PDF line coordinates and can use them for positioned DOCX
-output through `PRASER_DOCX_LAYOUT`. The JavaScript parse result supplies
-marked-up page strings to its DOCX writer rather than that positioned-layout
-option. This remains a format-rendering difference, not a claim about text
-accuracy.
+**Required change:** run equivalent Python and JavaScript fixtures/books and
+compare text, page geometry, POS reports, and output artifacts before saying
+the implementations have identical logic, accuracy, or performance.
 
-## DOCX package reading
+## Intentional differences `[decision]`
 
-Python opens the landed ZIP and reads the members needed for extraction.
-JavaScript validates the landed DOCX by offset and then reads it into a buffer
-before paragraph extraction. The input stage still performs package and
-member-safety checks before downstream decompression; the difference is the
-subsequent reading strategy.
+These are not remaining parity tasks to copy blindly:
 
-## Limits and concurrency
-
-The inspected JavaScript conversion door serializes conversions through
-`conversionTail`. Its input and output stages enforce configurable size, page,
-and text limits except for the explicitly marked owner worker. The inspected
-Python manager does not provide the same single-conversion guard or matching
-input/output quotas, although it retains PDF page/object, archive, and OCR
-safety limits. This is a code-structure comparison, not a benchmark of
-throughput or resource use.
-
-## PDF preparation
-
-JavaScript prepares encrypted or object-stream PDFs through qpdf file-to-file
-operation, with the bundled WASM runner as a fallback. Python uses pypdf and
-its rewrite path reads prepared PDF bytes into memory. Ordinary prepared PDF
-objects are file-backed in both implementations. No claim is made here about
-which implementation is faster or more accurate on a real book.
-
-## Code boundaries
-
-JavaScript places input, decoding, finishing, and requested-output handling in
-distinct parts of its parser tree. Python separates input preparation,
-parsing/OCR orchestration, and publishing, while page assembly and
-format-specific rendering still live in `workflow/pipeline.py`.
-
-The JavaScript lifecycle work makes the stage boundary explicit without
-merging those responsibilities: input ownership is scoped, parsing returns a
-finished result, and output rendering/publishing consumes that result.
+- **Limits and concurrency:** JavaScript serializes conversions and enforces
+  configurable input/output limits; Python does not provide the same guard or
+  quotas. Retain the JavaScript safeguards unless feature removal is explicitly
+  requested.
+- **PDF preparation:** JavaScript uses qpdf file-to-file preparation with a
+  bundled WASM fallback; Python uses pypdf and its rewrite path reads bytes
+  into memory. This is an implementation difference, not a reason to regress
+  the JavaScript preparation path.
+- **Atomic staging location:** JavaScript stages beside the destination and
+  uses rename; Python uses a system temporary file with an EXDEV fallback.
+  The JavaScript approach preserves atomic publication on the supported
+  filesystems.
+- **Code boundaries:** JavaScript keeps input, decoding, finishing, and output
+  in distinct modules; Python separates orchestration and publishing while
+  keeping page assembly in `workflow/pipeline.py`. Refactoring boundaries is
+  optional and is not evidence of behavioral parity.
 
 ## Validation
 
-The following commands were run from the repository root after the changes:
+Commands run from the repository root after the changes:
 
 | Command | Result |
 | --- | --- |
-| `node --test test/parser-test/stage-lifecycle.test.js` | 6 tests, 6 passed, 0 failed |
-| `npm run test:parser` | 166 tests, 149 passed, 0 failed, 17 skipped |
+| `node --test test/parser-test/stage-lifecycle.test.js test/parser-test/python-parity.test.js` | 16 tests, 16 passed, 0 failed |
+| `npm run test:parser` | 176 tests, 159 passed, 0 failed, 17 skipped |
 | `npm run test:tools` | 14 tests, 14 passed, 0 failed |
 | `npm run test:site` | 99 tests, 99 passed, 0 failed |
 | `npm run test:paths` | 21 tests, 21 passed, 0 failed |
-| `npm test` | 339 tests, 322 passed, 0 failed, 17 skipped |
+| `npm test` | 349 tests, 332 passed, 0 failed, 17 skipped |
 
-The six lifecycle regressions cover prepared-input cleanup on success and
-failure, prepared-object parsing, repeated rendering of one parsed result,
-atomic preservation on scan failure, successful scan-before-publish reporting,
-and the high-level `convert` path. No real-book cross-language accuracy or
-performance comparison was run for this document.
+Focused ESLint completed with **0 errors** and 10 existing unused-import
+warnings. A `MaxListenersExceededWarning` was traced to the existing PDF split
+helper at `B.Parser/architecture/@init/pdf/helper/split.js`; it did not fail the
+suite and was not changed for this parity work.
+
+The 16 focused tests comprise the six original lifecycle regressions and ten
+parity regressions covering default POS publication, public `convert`, result
+options, plain-text POS input, page-record geometry, finalized content and
+metadata, and positioned DOCX output. No real-book cross-language accuracy or
+performance comparison was run.
