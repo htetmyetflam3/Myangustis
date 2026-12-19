@@ -93,9 +93,21 @@ async function ocrDocxImages(files, log, ocrModule = null) {
   return { replacements, ocrPages };
 }
 
-export async function parseDecoding({
-  kind, source, filename = null, log = () => {}, sourceEncoding = "auto", ocrModule = null,
-} = {}) {
+export async function parseDecoding(options = {}) {
+  const input = options ?? {};
+  // Accept either the existing { kind, source } form or a prepared object
+  // returned by InitInput. The latter makes the stage boundary explicit and
+  // lets callers release the prepared scratch after parsing.
+  const prepared = input.prepared
+    ?? (input.path && input.kind && !input.source ? input : null);
+  const {
+    kind = prepared?.kind,
+    source = prepared?.path,
+    filename = prepared?.metadata?.filename ?? null,
+    log = () => {},
+    sourceEncoding = "auto",
+    ocrModule = null,
+  } = input;
   if (!["auto", "unicode", "zawgyi-one"].includes(sourceEncoding)) {
     throw new TypeError("Unknown source encoding");
   }

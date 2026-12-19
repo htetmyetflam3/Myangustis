@@ -117,9 +117,17 @@ export async function decryptPdf(file, workDir = null) {
   if (!state.encrypted && !state.objectStreams) {
     return { path: file, prepared: false, ...state };
   }
+  const ownsDirectory = workDir === null;
   const dir = workDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "myangustis-decrypt-"));
   fs.mkdirSync(dir, { recursive: true });
   const prepared = path.join(dir, "decrypted.pdf");
-  await runQpdfFile(file, prepared, ["--decrypt", "--object-streams=disable", "--qdf"]);
-  return { path: prepared, prepared: true, ...state, size: fs.statSync(prepared).size };
+  try {
+    await runQpdfFile(file, prepared, ["--decrypt", "--object-streams=disable", "--qdf"]);
+    return { path: prepared, prepared: true, ...state, size: fs.statSync(prepared).size };
+  } catch (error) {
+    // A failed qpdf invocation can leave a partial output behind. Remove only
+    // resources owned by this call; a caller-provided work directory stays.
+    fs.rmSync(ownsDirectory ? dir : prepared, { recursive: ownsDirectory, force: true });
+    throw error;
+  }
 }

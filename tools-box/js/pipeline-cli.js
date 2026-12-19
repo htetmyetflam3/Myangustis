@@ -29,7 +29,7 @@ Examples (start the HTTP servers separately):
   node tools-box/js/pipeline-cli.js engine http text.txt --url http://localhost:9000
   node tools-box/js/pipeline-cli.js parser http book.pdf --url http://localhost:3000/UchihaItachiIsMyFavChar
 
-Local Parser runs the Parser chain door (InitInput -> parseDecoding ->
+Local Parser runs the Parser chain door (withPreparedInput -> parseDecoding ->
 writeOutputFile) and prints its result as JSON. The output defaults to a unique
 file in the Parser output directory; its path and the unknown-POS sidecar
 appear in the result. --out selects a new output file. A directory input is
@@ -237,43 +237,46 @@ async function convertLocalParserFile(source, options, outputOverride = null) {
   const { format, output: chosenOutput } = outputFormat({
     ...options, out: outputOverride ?? options.out,
   });
-  const { InitInput, parseDecoding, writeOutputFile } = await import('../../B.Parser/index.js');
+  const { withPreparedInput, parseDecoding, writeOutputFile } = await import('../../B.Parser/index.js');
   const { DEFAULT_OUTPUT_DIR } = await import('../../B.Parser/_path.js');
   const output = chosenOutput || path.join(DEFAULT_OUTPUT_DIR, `${crypto.randomUUID()}.${format}`);
   await ensureNewFile(output, true);
 
   // The same three stages convert() wires together, kept apart here so the
-  // summary can report the page count and scan the parsed pages.
-  const prepared = await InitInput({ path: source }, 'owner');
-  const kind = prepared.kind === 'ocr' ? 'ocr' : prepared.kind;
-  if (!['pdf', 'docx', 'ocr'].includes(kind)) {
-    throw new Error(`Parser cannot convert "${prepared.kind}" input.`);
-  }
-  const parsed = await parseDecoding({
-    kind, source: prepared.path, filename: path.basename(source),
-    sourceEncoding: options.encoding ?? "auto",
-  });
-  const written = await writeOutputFile(parsed.pages, output, {
-    source: parsed.filename ?? path.basename(source),
-    sourceKind: parsed.kind,
-    counts: parsed.counts,
-  });
+  // summary can report the page count and scan the parsed pages. The input
+  // context removes all prepared scratch files on success or failure.
+  return withPreparedInput({ path: source }, 'owner', async (prepared) => {
+    const kind = prepared.kind === 'ocr' ? 'ocr' : prepared.kind;
+    if (!['pdf', 'docx', 'ocr'].includes(kind)) {
+      throw new Error(`Parser cannot convert "${prepared.kind}" input.`);
+    }
+    const parsed = await parseDecoding({
+      kind, source: prepared.path, filename: path.basename(source),
+      sourceEncoding: options.encoding ?? "auto",
+    });
+    const written = await writeOutputFile(parsed, output, {
+      source: parsed.filename ?? path.basename(source),
+      sourceKind: parsed.kind,
+      counts: parsed.counts,
+    });
 
-  // The unknown-context scan the Parser has always left beside its output:
-  // every parsed page goes through the hash-free POS bridge, and only the
-  // broken token contexts are written out.
-  const posScan = await writeUnknownSidecar(written.file, parsed.pages);
-  return {
-    caller: 'local',
-    file: written.file,
-    format: written.to,
-    pages: written.pages,
-    textChars: written.textChars,
-    from: written.from,
-    counts: written.counts ?? parsed.counts ?? {},
-    ocrPages: parsed.ocrPages ?? [],
-    posScan,
-  };
+    // The unknown-context scan the Parser has always left beside its output:
+    // every parsed page goes through the hash-free POS bridge, and only the
+    // broken token contexts are written out. This remains advisory; callers
+    // that need scan-before-publish can use writeOutputFile's scan option.
+    const posScan = await writeUnknownSidecar(written.file, parsed.pages);
+    return {
+      caller: 'local',
+      file: written.file,
+      format: written.to,
+      pages: written.pages,
+      textChars: written.textChars,
+      from: written.from,
+      counts: written.counts ?? parsed.counts ?? {},
+      ocrPages: parsed.ocrPages ?? [],
+      posScan,
+    };
+  });
 }
 
 const PARSER_DIRECTORY_EXTENSIONS = new Set(['.pdf', '.docx']);
