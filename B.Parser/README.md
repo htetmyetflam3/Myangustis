@@ -19,6 +19,28 @@ The bundled parser maps are in `architecture/resources/maps_data/`. Set
 also needs `legacy-subset-profiles.json` there. Engine master and tree setup is
 documented in [`A.Engine/README.md`](../A.Engine/README.md).
 
+## Python conversion stages
+
+The package exposes `convert`, `init_input`, `parse_decoding`, and
+`write_output_file`. `init_input` is a context manager that prepares a path,
+bytes, or binary stream in a temporary file and removes it on exit.
+`parse_decoding` returns finished pages, reports, and counts without writing;
+`write_output_file` renders those pages without reopening the input or parsing
+it again. The same parsed result can be written to more than one format.
+
+```python
+from myangustis_parser import parse_decoding, write_output_file
+from myangustis_parser.resources.paths import REPO_ROOT
+
+parsed = parse_decoding("/input/book.pdf")
+write_output_file(REPO_ROOT / "Junk/SourceParentDir/book.txt", parsed)
+```
+
+Input preparation copies data in bounded chunks, validates PDF headers and
+DOCX archives, and prepares encrypted or compressed-object PDFs. PDF objects
+are indexed on disk and read as needed. The pypdf rewrite and OCR still read
+input bytes into memory; input and output quotas differ from JavaScript.
+
 ## Independent parser and OCR runner
 
 Use `parse` for text extraction and `ocr` to OCR an entire input. `prase` is an
