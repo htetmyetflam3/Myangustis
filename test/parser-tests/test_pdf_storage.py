@@ -70,7 +70,7 @@ class PdfStorageTests(unittest.TestCase):
             with patch.object(Path, 'read_bytes', side_effect=AssertionError('whole-file read')):
                 parsed = parse_decoding(path)
         self.assertEqual(len(parsed['pages']), 1)
-        self.assertTrue(parsed['pages'][0]['text'])
+        self.assertTrue(parsed['pages'][0])
 
     def test_marker_scanner_catches_chunk_boundaries(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -92,10 +92,21 @@ class PdfStorageTests(unittest.TestCase):
                     doc.save(target, encryption=pikepdf.Encryption(owner='owner', user=''))
                 else:
                     doc.save(target, object_stream_mode=pikepdf.ObjectStreamMode.generate)
-                with init_input(target.getvalue(), filename=f'{mode}.pdf') as prepared:
-                    self.assertEqual(decrypt.scan_pdf_markers(prepared.path), (False, False))
-                    parsed = parse_decoding(prepared)
-                    self.assertEqual(len(parsed['pages']), 1)
+                with patch.object(Path, 'read_bytes', side_effect=AssertionError('whole-file read')):
+                    with init_input(target.getvalue(), filename=f'{mode}.pdf') as prepared:
+                        self.assertEqual(decrypt.scan_pdf_markers(prepared.path), (False, False))
+                        parsed = parse_decoding(prepared)
+                        self.assertEqual(len(parsed['pages']), 1)
+
+    def test_password_protected_pdf_is_not_accepted(self):
+        import pikepdf
+        with pikepdf.new() as doc:
+            doc.add_blank_page()
+            target = io.BytesIO()
+            doc.save(target, encryption=pikepdf.Encryption(owner='owner', user='secret'))
+        with self.assertRaisesRegex(RuntimeError, 'password'):
+            with init_input(target.getvalue(), filename='protected.pdf'):
+                self.fail('password-protected PDF was accepted')
 
 
 if __name__ == '__main__':

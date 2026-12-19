@@ -2,7 +2,8 @@
 import unittest
 
 from pdfbuild import build_pdf
-from myangustis_parser.workflow.pipeline import process_pdf_bytes, build_final_pages
+from myangustis_parser.workflow.pipeline import process_pdf_bytes
+from myangustis_parser.workflow.finish import build_final_pages
 
 
 def make_pdf(content):

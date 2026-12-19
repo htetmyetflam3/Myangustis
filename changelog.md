@@ -85,3 +85,15 @@
 - Current parser discovery: 321 tests, the same 7 previously recorded DOCX font-evidence and PDF page-routing subcase failures. Parser-chain guard: 5 passed. OCR script: 13 checks passed with a stub OCR backend.
 - Engine: 45 tests, 1 skipped; translation: 240 passed; scraper: 12 passed; shared: 15 tests, 1 skipped; tools: 28 passed. The tools test run required `fastparquet` and `python-dotenv` in addition to the workspace setup.
 - No real-book JavaScript/Python accuracy or performance comparison was run.
+
+## [Unreleased] - 2026-12-19
+
+### Changed
+- Align Python parser stages more closely with JavaScript reference `2d25dc5`: return marked-up page strings and output metadata, serialize the public conversion door, enforce input and output caps, and move page assembly to the finishing stage.
+- Use qpdf via pikepdf to prepare encrypted and object-stream PDFs from files. The public `write_output_file` signature now accepts pages first and returns output metadata.
+- Python still differs from JavaScript in input-kind detection, OCR runtime, the owner-worker limit exemption and its POS-before-publication step; full parity is not established.
+
+### Test record
+- Parser discovery: 329 tests, 7 previously recorded DOCX font-evidence and PDF page-routing subcase failures. Parser-chain guard: 5 passed. OCR script: 13 checks passed with a stub OCR backend.
+- Engine: 45 tests, 1 skipped; translation: 240 passed; scraper: 12 passed; shared: 15 tests, 1 skipped; tools: 28 passed.
+- A simple PDF and DOCX matched the reference JavaScript TXT output and shared output metadata; broader cross-language accuracy and performance were not verified. Full test setup additionally needed `pymupdf`, `resvg-py`, `fastparquet` and `python-dotenv`.

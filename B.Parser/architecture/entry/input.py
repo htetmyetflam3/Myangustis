@@ -9,6 +9,7 @@ import zipfile
 
 from myangustis_parser.extract.docx_extract import validate_docx_archive
 from myangustis_parser.extract.decrypt import prepare_pdf_file
+from myangustis_parser.entry import limits
 
 
 class InputError(ValueError):
@@ -53,6 +54,11 @@ def init_input(source, *, filename=None, kind=None, chunk_size=64 * 1024, log=No
     name = os.path.basename(str(filename or (Path(source).name if is_path else '') or
                                 {'pdf': 'input.pdf', 'docx': 'input.docx', 'ocr': 'input.png'}.get(kind, 'input.pdf')))
     lane = infer_kind(name, kind)
+    max_bytes = limits.max_input_bytes()
+    if is_path and os.stat(source).st_size > max_bytes:
+        raise InputError(f'Parser input exceeds the {max_bytes // (1024 * 1024)} MB cap')
+    if isinstance(source, (bytes, bytearray, memoryview)) and memoryview(source).nbytes > max_bytes:
+        raise InputError(f'Parser input exceeds the {max_bytes // (1024 * 1024)} MB cap')
     if is_path:
         stream = open(source, 'rb')
     elif isinstance(source, (bytes, bytearray, memoryview)):
@@ -73,8 +79,10 @@ def init_input(source, *, filename=None, kind=None, chunk_size=64 * 1024, log=No
                         raise TypeError('source must yield bytes')
                     if not chunk:
                         break
-                    target.write(chunk)
                     size += len(chunk)
+                    if size > max_bytes:
+                        raise InputError(f'Parser input exceeds the {max_bytes // (1024 * 1024)} MB cap')
+                    target.write(chunk)
             if not size:
                 raise InputError('empty input')
             if lane == 'pdf':
