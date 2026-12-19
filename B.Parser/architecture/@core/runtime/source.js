@@ -29,7 +29,7 @@ import { PdfPagePieces } from "../pdf/pages/pages.js";
 import { DocumentDecoding, PDF_PARSING_PATHS, pageFontDecoders } from "../pdf/method/decoder.js";
 import { legacyFontFamily, legacyLayoutForFont } from "../pdf/method/legacy/codepage-names.js";
 import { AYAR_LEGACY_CODE_PAGE, WININNWA_LEGACY_CODE_PAGE } from "../pdf/method/legacy/codepage-registry.js";
-import { cleanupFor, collectChanges, adviseParserMiddleChain, instructionLane } from "./finish.js";
+import { cleanupFor, cleanPage, collectChanges, adviseParserMiddleChain, instructionLane } from "./finish.js";
 import { containsMyanmar } from "../../@rule/detect.js";
 import { RuntimeError } from "../../@helper/pylib.js";
 import { finishPageToFile, pageLayoutLines } from "./finalized-cmap.js";
@@ -269,8 +269,15 @@ export function streamPdfPages(source, log = () => {}, {
           };
         },
       });
+      let legacyLayout = null;
+      if (parsingPath === PDF_PARSING_PATHS.LEGACY) {
+        for (const name of fontNames) {
+          legacyLayout = legacyFontFamily(name);
+          if (legacyLayout) break;
+        }
+      }
       const finishedPage = finishPageToFile(extractedLines, {
-        directory: workDir, parsingPath, sourceEncoding, fontKinds, fontNames,
+        directory: workDir, parsingPath, sourceEncoding, fontKinds, fontNames, legacyLayout,
       });
       const finished = { decision: finishedPage.decision };
       const { category, originalHasText } = finishedPage;
@@ -314,7 +321,7 @@ export function streamPdfPages(source, log = () => {}, {
         idx, lines, wh: [w, h], text, lineCount: finishedPage.lineCount,
         hasImg: images.length > 0 || pageHasImages(objects, pnum, pgen), images,
         decodeKind: parsingPath, perFont: true, pageFinalized: true, category,
-        parsingPath, decision: finished.decision, fontNames, fontKinds, checkpoint,
+        parsingPath, decision: finished.decision, fontNames, fontKinds, checkpoint, legacyLayout,
         ...(confirmedRepair ? { confirmedRepair } : {}),
         ...(warnings.length ? { warnings } : {}),
       };
@@ -352,13 +359,16 @@ export function collectPdfResult(reportsIter, npages, filename = "upload.pdf") {
     if (textChars > MAX_TEXT_CHARS) {
       throw new RuntimeError(`Extracted text exceeds the ${MAX_TEXT_CHARS} character cap`);
     }
-    const clean = rep.perFont ? null : cleanupFor(cat, base);
+    // Every lane, including per-font finalized and UNKNOWN pages, receives
+    // the same phase-2 cleanup after its stage-1 conversion.
+    const clean = cleanPage(base);
     if (rep.parsingPath === PDF_PARSING_PATHS.LEGACY) pagePaths.add("wininnwa");
     else if (rep.textPath) pagePaths.add(rep.textPath);
     else if (cat === "ZAWGYI") pagePaths.add("zawgyi-one");
     else if (cat === "UNICODE") pagePaths.add("unicode");
     if (rep.warnings) pageWarnings.push(...rep.warnings);
     reports.push({ page: rep.page, category: cat, prob: rep.prob, base, clean,
+      ...(rep.decision ? { decision: rep.decision } : {}),
       ...(rep.perFont ? { scanEligible: rep.scanEligible, pageFinalized: rep.pageFinalized } : {}),
       ...(rep.textPath ? { textPath: rep.textPath } : {}),
       ...(rep.checkpoint ? { checkpoint: rep.checkpoint } : {}),

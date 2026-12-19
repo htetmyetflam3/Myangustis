@@ -23,7 +23,13 @@ const UNICODE_FACES = new Set([
 ]);
 
 export function isUnicodeFont(name) {
-  return UNICODE_FACES.has(normaliseFontName(name));
+  const normalized = normaliseFontName(name);
+  for (const face of UNICODE_FACES) {
+    // Registered faces include named style variants such as Pyidaungsu-Bold.
+    // Keep the prefix guard so a short/unrelated name cannot become evidence.
+    if (normalized === face || (face.length >= 6 && normalized.startsWith(face))) return true;
+  }
+  return false;
 }
 
 export function hasOnlyUnicodeFonts(fontNames) {

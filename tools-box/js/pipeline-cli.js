@@ -14,7 +14,7 @@ import { parseArgs, TextDecoder } from 'node:util';
 
 const HELP = `Usage: node tools-box/js/pipeline-cli.js <parser|engine> <local|http> INPUT [options]
 
-  parser local FILE.pdf|FILE.docx [--out FILE] [--format txt|docx|pdf]
+  parser local FILE.pdf|FILE.docx|DIRECTORY [--out FILE-or-DIRECTORY] [--format txt|docx|pdf]
       [--job extracting|ocr|null] [--method default|manual|null]
       [--encoding auto|unicode|zawgyi-one] [--cleanup] [--quiet]
   engine local TEXT_FILE [--flag syllable|pos] [--out FILE] [--quiet]
@@ -32,7 +32,10 @@ Examples (start the HTTP servers separately):
 Local Parser runs the Parser chain door (InitInput -> parseDecoding ->
 writeOutputFile) and prints its result as JSON. The output defaults to a unique
 file in the Parser output directory; its path and the unknown-POS sidecar
-appear in the result. --out selects a new output file.
+appear in the result. --out selects a new output file. A directory input is
+scanned recursively for PDF and DOCX files; --out must then be a directory
+without an extension, nested relative paths are preserved, and existing
+outputs or sidecars are skipped.
 Local Engine reads the whole UTF-8 text file because BindEngine takes a string;
 it calls the Bridge without a caller hash. Syllables are text lines; POS is JSON
 Lines with syllable and rawPos fields.
@@ -84,7 +87,7 @@ const MIME = {
 function argumentsFor(argv) {
   const { values, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   if (values.help) return { help: true };
-  if (positionals.length !== 3) throw new Error('Expected a component, mode and input file. Use --help for usage.');
+  if (positionals.length !== 3) throw new Error('Expected a component, mode and input file or directory. Use --help for usage.');
   const [component, mode, source] = positionals;
   const allowed = ALLOWED[`${component}:${mode}`];
   if (!allowed) throw new Error('Choose parser or engine, then local or http. Use --help for usage.');
@@ -229,9 +232,11 @@ function cookieHeader(response) {
   return response.headers.getSetCookie().map(value => value.split(';', 1)[0]).filter(Boolean).join('; ');
 }
 
-async function localParser(source, options) {
+async function convertLocalParserFile(source, options, outputOverride = null) {
   await inputFile(source, 'parser');
-  const { format, output: chosenOutput } = outputFormat(options);
+  const { format, output: chosenOutput } = outputFormat({
+    ...options, out: outputOverride ?? options.out,
+  });
   const { InitInput, parseDecoding, writeOutputFile } = await import('../../B.Parser/index.js');
   const { DEFAULT_OUTPUT_DIR } = await import('../../B.Parser/_path.js');
   const output = chosenOutput || path.join(DEFAULT_OUTPUT_DIR, `${crypto.randomUUID()}.${format}`);
@@ -244,7 +249,10 @@ async function localParser(source, options) {
   if (!['pdf', 'docx', 'ocr'].includes(kind)) {
     throw new Error(`Parser cannot convert "${prepared.kind}" input.`);
   }
-  const parsed = await parseDecoding({ kind, source: prepared.path, filename: path.basename(source) });
+  const parsed = await parseDecoding({
+    kind, source: prepared.path, filename: path.basename(source),
+    sourceEncoding: options.encoding ?? "auto",
+  });
   const written = await writeOutputFile(parsed.pages, output, {
     source: parsed.filename ?? path.basename(source),
     sourceKind: parsed.kind,
@@ -255,7 +263,7 @@ async function localParser(source, options) {
   // every parsed page goes through the hash-free POS bridge, and only the
   // broken token contexts are written out.
   const posScan = await writeUnknownSidecar(written.file, parsed.pages);
-  const summary = {
+  return {
     caller: 'local',
     file: written.file,
     format: written.to,
@@ -263,8 +271,97 @@ async function localParser(source, options) {
     textChars: written.textChars,
     from: written.from,
     counts: written.counts ?? parsed.counts ?? {},
+    ocrPages: parsed.ocrPages ?? [],
     posScan,
   };
+}
+
+const PARSER_DIRECTORY_EXTENSIONS = new Set(['.pdf', '.docx']);
+
+function isWithin(file, root) {
+  const relative = path.relative(root, file);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative));
+}
+
+async function directoryInputs(root, outputRoots) {
+  const files = [];
+  async function walk(directory, relativeDirectory = '') {
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const absolute = path.join(directory, entry.name);
+      const relative = path.join(relativeDirectory, entry.name);
+      if (entry.isDirectory()) {
+        await walk(absolute, relative);
+      } else if (entry.isFile() && PARSER_DIRECTORY_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        if (outputRoots.some(outputRoot => isWithin(absolute, outputRoot))) continue;
+        files.push({ file: absolute, relative });
+      }
+    }
+  }
+  await walk(root);
+  return files.sort((a, b) => a.relative.localeCompare(b.relative));
+}
+
+async function pathExists(file) {
+  try { await fs.lstat(file); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+async function localParserDirectory(source, options) {
+  const { format } = outputFormat({ ...options, out: null });
+  const rawOutput = options.out ? path.resolve(options.out) : null;
+  if (rawOutput && path.extname(rawOutput)) {
+    throw new Error('Batch output must be a directory; omit the extension for a folder.');
+  }
+  const { DEFAULT_OUTPUT_DIR } = await import('../../B.Parser/_path.js');
+  const outputRoot = rawOutput ?? DEFAULT_OUTPUT_DIR;
+  const outputRoots = isWithin(source, outputRoot) ? [] : [outputRoot];
+  const files = await directoryInputs(source, outputRoots);
+  if (!files.length) {
+    process.stdout.write(`[i] No supported input files found in ${source}\n`);
+    return;
+  }
+  const summaries = [];
+  let skipped = 0;
+  let failed = false;
+  for (const item of files) {
+    const extension = path.extname(item.relative);
+    const output = path.join(outputRoot, path.dirname(item.relative),
+      `${path.basename(item.relative, extension)}.${format}`);
+    if (output === item.file || await pathExists(output) || await pathExists(`${output}.unknown.txt`)) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      const summary = await convertLocalParserFile(item.file, { ...options, out: output }, output);
+      summaries.push({ ...summary, input: item.relative });
+    } catch (error) {
+      failed = true;
+      process.stderr.write(`[pipeline] ${item.file}: ${error?.message ?? 'conversion failed'}\n`);
+    }
+  }
+  if (!summaries.length && skipped === files.length) {
+    process.stdout.write(`[i] Skipped all ${skipped} file(s) in ${source}: outputs already exist.\n`);
+    return;
+  }
+  process.stdout.write(`${JSON.stringify({
+    caller: 'local', files: summaries,
+    pages: summaries.reduce((total, summary) => total + summary.pages, 0), skipped, failed,
+  }, null, 2)}\n`);
+  if (failed) process.exitCode = 1;
+}
+
+async function localParser(source, options) {
+  const info = await fs.stat(source).catch(error => {
+    if (error.code === 'ENOENT') throw new Error('Input file was not found.');
+    throw error;
+  });
+  if (info.isDirectory()) return localParserDirectory(source, options);
+  if (!info.isFile()) throw new Error('Input must be a regular file or directory.');
+  const summary = await convertLocalParserFile(source, options);
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
 }
 

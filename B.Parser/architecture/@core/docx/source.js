@@ -8,9 +8,13 @@ rule as the PDF branch: separation only, judgement decides.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { extractDocxParagraphs, validateDocxArchive } from "./docx-extract.js";
+import { extractDocxParagraphs, stripImageMarkers, validateDocxArchive } from "./docx-extract.js";
 import { extractDocxParagraphsExternal } from "./docx-external.js";
-import { cleanupFor, processPageRecord, collectChanges, adviseParserMiddleChain } from "../runtime/finish.js";
+import {
+  processPageRecord, collectChanges, adviseParserMiddleChain,
+  decide, applyDecision, finishText, cleanPage,
+} from "../runtime/finish.js";
+import { scanText } from "../../@postprocess/init.js";
 import { containsMyanmar, hasOnlyZawgyiFonts, hasOnlyUnicodeFonts } from "../../@rule/detect.js";
 import { MAX_PAGES, MAX_TEXT_CHARS } from "../../@entry/helper/limit.js";
 import { RuntimeError } from "../../@helper/pylib.js";
@@ -27,7 +31,17 @@ export function chunkParagraphs(paragraphs, perChunk = DOCX_CHUNK_PARAGRAPHS) {
 }
 
 
-function buildDocxJob(paragraphs, filename, log, sourceEncoding = "auto", fontNamesByParagraph = null) {
+function swapOcrMarkers(value, replacements) {
+  if (typeof value !== "string") return value;
+  let out = value;
+  for (const [marker, text] of replacements ?? []) out = out.split(marker).join(text);
+  // A missing/failed OCR result must not leak an internal placeholder into
+  // the document, even when a caller supplied a partial replacement map.
+  return stripImageMarkers(out);
+}
+
+async function buildDocxJob(paragraphs, filename, log, sourceEncoding = "auto",
+  fontNamesByParagraph = null, ocrImages = null, imageFiles = null) {
   const reports = [];
   const pages = [];
   const counts = { ZAWGYI: 0, UNICODE: 0, UNKNOWN: 0 };
@@ -42,17 +56,34 @@ function buildDocxJob(paragraphs, filename, log, sourceEncoding = "auto", fontNa
   if (chunks.length > MAX_PAGES) {
     throw new RuntimeError(`DOCX exceeds the ${MAX_PAGES} chunk cap`);
   }
-  chunks.forEach((chunk, idx) => {
+  const replacements = new Map();
+  let ocrPages = [];
+  let ocrLoaded = false;
+  const loadOcr = async () => {
+    if (ocrLoaded) return;
+    ocrLoaded = true;
+    if (!imageFiles?.length || !ocrImages) return;
+    const result = await ocrImages(imageFiles, log);
+    if (result instanceof Map) {
+      for (const file of imageFiles) replacements.set(file.marker, result.get(file.marker) ?? "");
+      ocrPages = imageFiles.filter((file) => String(replacements.get(file.marker) ?? "").trim()).map((file) => file.id);
+    } else {
+      const supplied = result?.replacements ?? new Map();
+      for (const file of imageFiles) replacements.set(file.marker, supplied.get?.(file.marker) ?? supplied[file.marker] ?? "");
+      ocrPages = Array.isArray(result?.ocrPages) ? [...result.ocrPages] : imageFiles
+        .filter((file) => String(replacements.get(file.marker) ?? "").trim()).map((file) => file.id);
+    }
+  };
+
+  for (let idx = 0; idx < chunks.length; idx += 1) {
+    const chunk = chunks[idx];
     const fontNames = new Set();
     for (const names of fontNamesByParagraph?.slice(idx * DOCX_CHUNK_PARAGRAPHS, (idx + 1) * DOCX_CHUNK_PARAGRAPHS) ?? []) {
       for (const name of names) fontNames.add(name);
     }
     // OCR placeholders are internal and are not evidence about the DOCX's
     // source encoding or its keyboard/font.
-    const detectionText = chunk.replace(/\uE000OCR-[0-9a-f-]{36}-\d+\uE001/gu, "");
-    // No detector: classify the chunk from the evidence in hand — explicit
-    // source encoding first, then the chunk's own font faces. Anything else
-    // stays UNKNOWN and passes through unconverted.
+    const detectionText = stripImageMarkers(chunk);
     let category = "UNKNOWN";
     let prob = 0;
     if (containsMyanmar(detectionText)) {
@@ -61,21 +92,59 @@ function buildDocxJob(paragraphs, filename, log, sourceEncoding = "auto", fontNa
       else if (hasOnlyZawgyiFonts(fontNames)) { category = "ZAWGYI"; prob = 1; }
       else if (hasOnlyUnicodeFonts(fontNames)) category = "UNICODE";
     }
-    let cat = String(category).toUpperCase();
-    if (cat === "OTHER") cat = "UNKNOWN";
-    // For actual DOCX text, a known Unicode face is enough to keep the stored
-    // code points, but does not prove which keyboard produced them.
-    const fontUnicode = sourceEncoding === "auto" && hasOnlyUnicodeFonts(fontNames);
-    const base = cat === "ZAWGYI" ? orderZawgyi(chunk)
-      : cat === "UNICODE" ? (fontUnicode ? chunk : orderUnicode(chunk)) : chunk;
-    const clean = cleanupFor(cat, base);
-    reports.push({ page: idx + 1, category: cat, prob: Number.isFinite(prob) ? prob : 0, base, clean });
+    const cat = String(category).toUpperCase() === "OTHER" ? "UNKNOWN" : String(category).toUpperCase();
+    const directUnicode = sourceEncoding === "auto" && hasOnlyUnicodeFonts(fontNames);
+    const chosen = cat === "ZAWGYI" ? "zawgyi-one" : cat === "UNICODE" ? "unicode" : sourceEncoding;
+    const hasMarkers = chunk !== detectionText;
+    let base;
+    let clean;
+    let decision;
+    let scan;
+
+    if (hasMarkers) {
+      let converted;
+      if (cat === "UNKNOWN") {
+        converted = chunk;
+        decision = "unknown";
+      } else if (cat === "UNICODE" && sourceEncoding === "auto" && directUnicode) {
+        converted = chunk;
+        decision = "pass-through";
+      } else {
+        [decision] = decide(detectionText, { source: "parse", sourceEncoding: chosen });
+        converted = applyDecision(chunk, decision);
+      }
+      // OCR is lazy: only a chunk that actually contains an image marker
+      // triggers it, and subsequent chunks reuse the same replacements.
+      await loadOcr();
+      base = swapOcrMarkers(converted, replacements);
+      clean = cleanPage(base);
+      scan = scanText(clean);
+    } else if (cat === "UNKNOWN") {
+      base = chunk;
+      decision = "unknown";
+      clean = cleanPage(chunk);
+      scan = scanText(clean);
+    } else if (cat === "UNICODE" && sourceEncoding === "auto" && directUnicode) {
+      base = chunk;
+      decision = "pass-through";
+      clean = cleanPage(chunk);
+      scan = scanText(clean);
+    } else {
+      const finished = finishText(chunk, { source: "parse", sourceEncoding: chosen });
+      base = finished.base;
+      clean = finished.clean;
+      decision = finished.decision;
+      scan = finished.scan;
+    }
+
+    reports.push({ page: idx + 1, category: cat, prob: Number.isFinite(prob) ? prob : 0,
+      base, clean, decision, scan });
     pages.push({ text: base, marked: true });
     counts[cat] = (counts[cat] ?? 0) + 1;
     log(`    Chunk ${idx + 1}: ${cat}`);
-  });
+  }
 
-  return {
+  const job = {
     filename,
     kind: "docx",
     reports,
@@ -85,10 +154,17 @@ function buildDocxJob(paragraphs, filename, log, sourceEncoding = "auto", fontNa
     pages,
     paragraphs,
   };
+  if (imageFiles !== null) {
+    job.imageFiles = imageFiles;
+    job.ocrPages = ocrPages;
+  }
+  return job;
 }
 
 
-export async function processDocxBytes(data, filename = "upload.docx", log = () => {}, { imageDir = null, sourceEncoding = "auto" } = {}) {
+export async function processDocxBytes(data, filename = "upload.docx", log = () => {}, {
+  imageDir = null, sourceEncoding = "auto", ocrImages = null,
+} = {}) {
   adviseParserMiddleChain("processDocxBytes");
   // A string is the landed temp file the input stage prepared: this
   // branch reads its own input here, never at the door.
@@ -96,9 +172,10 @@ export async function processDocxBytes(data, filename = "upload.docx", log = () 
   const fontNamesByParagraph = [];
   const imageFiles = imageDir ? [] : null;
   const paragraphs = extractDocxParagraphs(bytes, { imageDir, imageFiles, fontNamesByParagraph });
-  const job = buildDocxJob(paragraphs, filename, log, sourceEncoding, fontNamesByParagraph);
-  if (imageFiles) job.imageFiles = imageFiles;
-  return job;
+  return buildDocxJob(
+    paragraphs, filename, log, sourceEncoding, fontNamesByParagraph,
+    ocrImages ? (files, callbackLog) => ocrImages(files, callbackLog) : null, imageFiles,
+  );
 }
 
 

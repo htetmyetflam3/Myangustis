@@ -9,7 +9,7 @@ For almost everything, use the one function:
   await convert({ bytes, filename: "in.pdf" }, "out.pdf");
 
 convert() runs the whole chain (take in -> prepare -> parse -> write
-the requested file) and returns { file, from, to, pages, counts }.
+the requested file) and returns { file, from, to, pages, counts, ocrPages }.
 
 The three stages are also exported individually for callers that
 need to compose them themselves (e.g. parse many files, write later):

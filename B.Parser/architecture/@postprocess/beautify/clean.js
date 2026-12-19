@@ -757,11 +757,33 @@ export function settleZawCodeAhE(t) {
 
 
 
+function replaceLoneSurrogates(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i += 1;
+      } else {
+        out += "\uFFFD";
+      }
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      out += "\uFFFD";
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+
 export function normalizeText(t) {
   if (!t || typeof t !== "string") return "";
   const glue = getGlue();
   let out = "";
-  for (const ch of t.normalize("NFC")) {
+  for (const ch of replaceLoneSurrogates(t).normalize("NFC")) {
     if (!glue.has(ch)) out += ch;
   }
   return out;
@@ -793,6 +815,54 @@ export function orderText(t) {
 
 export function cleanupText(t) {
   return dropImpossibleMarks(reorderMarks(cleanImposters(normalizeText(t))));
+}
+
+// Phase 2 is the Engine's normalize pass, not another lane-specific
+// beautify rule. It runs after every lane's own conversion (including OCR,
+// pass-through, and unknown text): NFC/glue removal, imposter replacement,
+// then the Engine Priority ordering. Keep this separate from orderText();
+// stage 1 owns pre-base movement and syllable inventory, while this pass does
+// not reattach a prebase vowel or consult that inventory.
+export function normalizePhase2(t) {
+  if (!t || typeof t !== "string") return "";
+  const text = cleanImposters(normalizeText(t));
+  const priority = getMasterMapData().Priority;
+  const bases = new Set([
+    ...Array.from({ length: 0x1022 - 0x1000 }, (_, i) => String.fromCodePoint(0x1000 + i)),
+    "\u1025", "\u1027",
+  ]);
+  const out = [];
+  let i = 0;
+  const n = text.length;
+  while (i < n && (text[i] === " " || text[i] === "\t")) out.push(text[i++]);
+  while (i < n) {
+    const ch = text[i];
+    if (bases.has(ch)) {
+      out.push(ch);
+      i += 1;
+      const marks = [];
+      const seen = new Set();
+      while (i < n && !bases.has(text[i]) && Object.hasOwn(priority, text[i])) {
+        const p = priority[text[i]];
+        if (!seen.has(p)) {
+          seen.add(p);
+          marks.push(text[i]);
+        }
+        i += 1;
+      }
+      if (marks.length > 1) marks.sort((a, b) => priority[a] - priority[b]);
+      out.push(...marks);
+      continue;
+    }
+    out.push(ch);
+    i += 1;
+  }
+  // Only the detached base + asat head loses its preceding space. Other
+  // spaces, including a space before an ordinary dependent mark, survive.
+  return out.join("").replace(
+    /(?<=[\u1000-\u1021\u1025\u1027\u102b-\u103e]) +(?=[\u1000-\u1021\u1025\u1027]\u103a[\u1037\u1038]?)/gu,
+    "",
+  );
 }
 
 
