@@ -15,6 +15,9 @@ That is what keeps a Latin ``/WinAnsiEncoding`` resource and a Myanmar
 """
 
 import re
+import mmap
+import weakref
+from collections.abc import Mapping
 import os
 import math
 import zlib
@@ -108,7 +111,49 @@ def zlib_decompress_capped(b, limit_mb=None):
 import struct
 
 
+
+class PdfFileObjects(Mapping):
+    """Read PDF object bodies by file offset instead of retaining the PDF.
+
+    Indexing follows the same object scan as :func:`parse_pdf_objects`; the
+    index stores only offsets, and object bodies are loaded when requested.
+    """
+    def __init__(self, path):
+        self._fd = os.open(path, os.O_RDONLY)
+        self._finalizer = weakref.finalize(self, os.close, self._fd)
+        self._offsets = {}
+        try:
+            if not os.fstat(self._fd).st_size:
+                return
+            with mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ) as data:
+                for match in re.finditer(rb'(\d+)\s+(\d+)\s+obj', data):
+                    start = match.end()
+                    end = data.find(b'endobj', start)
+                    if end < 0:
+                        continue
+                    self._offsets[(int(match.group(1)), int(match.group(2)))] = (start, end)
+                    if len(self._offsets) > MAX_PDF_OBJECTS:
+                        raise ValueError(f'PDF exceeds the {MAX_PDF_OBJECTS} object cap')
+        except BaseException:
+            self.close()
+            raise
+
+    def __len__(self):
+        return len(self._offsets)
+
+    def __iter__(self):
+        return iter(self._offsets)
+
+    def __getitem__(self, key):
+        start, end = self._offsets[key]
+        return os.pread(self._fd, end - start, start).strip()
+
+    def close(self):
+        self._finalizer()
+
 def parse_pdf_objects(raw):
+    if isinstance(raw, (str, os.PathLike)):
+        return PdfFileObjects(raw)
     obj_pat = re.compile(rb'(\d+)\s+(\d+)\s+obj')
     objects = {}
     for m in obj_pat.finditer(raw):

@@ -1,28 +1,13 @@
-"""Shared service layer (used by both the CLI and the Flask API).
+"""PDF/DOCX decoding, page finishing and format-specific rendering.
 
-Orchestrates the full pipeline: load the detector, extract pages from a PDF,
-detect/convert encoding per page, compute cleanup candidates + preview changes,
-and dispatch final output to the .txt/.docx/.pdf writers in :mod:`render`.
-
-Two execution modes share the same building blocks:
-
-  STREAMING (CLI, large documents):
-      ``process_pdf_stream`` walks pages ONE AT A TIME — extract -> detect ->
-      convert -> cleanup -> keep only the final text per page. A 7000-page
-      book is a single pass; memory stays flat because raw/base/clean copies
-      and per-line change lists are never accumulated.
-
-  BATCH (API preview):
-      ``process_pdf_bytes`` still builds the full per-page report list with
-      inline change previews, because the frontend job store needs them.
+Prepared PDF objects are indexed by file offset; bodies are read as needed.
+Pages are decoded and finished individually before the requested writer runs.
 """
 
-import errno
 import os
 import re
 import difflib
 import math
-import shutil
 import tempfile
 
 from myangustis_parser.extract.decrypt import (
@@ -30,6 +15,8 @@ from myangustis_parser.extract.decrypt import (
     expand_object_streams,
     has_object_streams,
     is_encrypted_pdf,
+    scan_pdf_markers,
+    prepare_pdf_file,
 )
 from myangustis_parser.normalize.rabbit import Rabbit
 from myangustis_parser.normalize.detector import contains_myanmar, has_only_zawgyi_fonts
@@ -118,24 +105,20 @@ def stream_pdf_pages(pdf_path, detector=None, log=lambda m: None, *, text_layout
     # simply an unsupported layout.
     if text_layout not in (None, 'auto', 'off'):
         raise ValueError(f'Unsupported text layout: {text_layout}')
-    with open(pdf_path, "rb") as f:
-        raw = f.read()
-    # Byte-level pre-processing (modules/decrypt.py, mirroring the JS
-    # parser): restrictions-only encryption and /ObjStm object streams are
-    # rewritten once with pypdf, or the object scan below cannot see the
-    # page tree at all.
-    if is_encrypted_pdf(raw):
-        raw = decrypt_pdf(raw, log)
-    if has_object_streams(raw):
-        raw = expand_object_streams(raw, log)
-    log(f"[+] PDF size: {len(raw):,} bytes")
+    encrypted, object_streams = scan_pdf_markers(pdf_path)
+    if encrypted or object_streams:
+        raise RuntimeError("PDF must be decrypted and object streams expanded before parsing")
+    log(f"[+] PDF size: {os.path.getsize(pdf_path):,} bytes")
 
-    objects = parse_pdf_objects(raw)
+    objects = parse_pdf_objects(pdf_path)
     log(f"[+] Objects found: {len(objects)}")
     metadata = {}
 
     pages_obj = find_root_pages(objects)
     if not pages_obj:
+        close = getattr(objects, 'close', None)
+        if close is not None:
+            close()
         raise RuntimeError("No page tree found in the PDF.")
     all_pages = collect_pages(objects, pages_obj)
     npages = len(all_pages)
@@ -324,11 +307,16 @@ def stream_pdf_pages(pdf_path, detector=None, log=lambda m: None, *, text_layout
         return item
 
     def gen():
-        log('[+] PDF decoding: stem instructions and per-resource font maps')
-        for idx in range(npages):
-            yield normal_page(idx)
-            if (idx + 1) % 500 == 0:
-                log(f"    ... extracted {idx + 1}/{npages} pages")
+        try:
+            log('[+] PDF decoding: stem instructions and per-resource font maps')
+            for idx in range(npages):
+                yield normal_page(idx)
+                if (idx + 1) % 500 == 0:
+                    log(f"    ... extracted {idx + 1}/{npages} pages")
+        finally:
+            close = getattr(objects, 'close', None)
+            if close is not None:
+                close()
 
     return metadata, npages, gen()
 
@@ -579,7 +567,7 @@ def collect_changes(reports):
     return changes
 
 
-def build_content(job, kind=None):
+def build_content(job, kind=None, *, finished_pages=None):
     """Whole document body as ONE plain text string (API output).
 
     Every page's final text joined with a blank line — no metadata banner,
@@ -594,9 +582,9 @@ def build_content(job, kind=None):
     kind = (kind or job.get("kind") or "pdf").lower()
     sep = "\n" if kind == "docx" else "\n\n"
     parts = []
-    finished_pages = (build_final_pages(job)
-                      if kind == 'docx' or (kind == 'pdf' and any(pg.get('_ocr_supplied') for pg in job['pages']))
-                      else None)
+    if finished_pages is None and (kind == 'docx' or (kind == 'pdf' and any(
+            pg.get('_ocr_supplied') for pg in job['pages']))):
+        finished_pages = build_final_pages(job)
     for index, (pg, rep) in enumerate(zip(job["pages"], job["reports"])):
         if finished_pages is not None and (kind == 'docx' or pg.get('_ocr_supplied')):
             parts.append(finished_pages[index]['text'])
@@ -668,54 +656,24 @@ def render_texts(out_path, pages, counts, pdf_path):
     return out_path
 
 
-def render_and_scan(out_path, pages, counts, filename):
-    """Render first, scan its text with Engine POS, then atomically publish.
-
-    A failed render or POS scan leaves any existing destination untouched.
-    Scratch work stays in the system temp directory until publish.
-    """
-    from pathlib import Path
-    from myangustis_parser.normalize import pos_scan
-
-    target = Path(out_path)
-    if not target.suffix:
-        target = target.with_name(target.name + '.txt')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, scratch = tempfile.mkstemp(prefix='myangustis-' + target.stem + '-', suffix=target.suffix)
-    os.close(fd)
-    staged = None
-    try:
-        render_texts(scratch, pages, counts, filename)
-        report = pos_scan.scan_pages_sync(pages)
-        try:
-            os.replace(scratch, target)
-        except OSError as exc:
-            if exc.errno != errno.EXDEV:
-                raise
-            stage_fd, staged = tempfile.mkstemp(
-                prefix='.' + target.stem + '-', suffix=target.suffix, dir=target.parent)
-            os.close(stage_fd)
-            shutil.copyfile(scratch, staged)
-            os.replace(staged, target)
-    finally:
-        if os.path.exists(scratch):
-            os.unlink(scratch)
-        if staged and os.path.exists(staged):
-            os.unlink(staged)
-    return str(target), report
-
 
 def process_pdf_bytes(data, detector, filename="upload.pdf", log=lambda m: None, *, text_layout=None, source_encoding="auto"):
-    """Run the streaming pipeline on raw PDF bytes (API preview job).
+    """Run the PDF pipeline from a prepared path or bytes.
 
     Single pass, layout kept: the job carries per-page reports (base/clean
     for the preview diff) AND the page layout (lines/wh/has_img) so finalize
     can render the exact-layout DOCX. No metadata scan.
     """
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-        tmp.write(data)
-        tmp_path = tmp.name
+    owns_tmp = not isinstance(data, (str, os.PathLike))
+    if owns_tmp:
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+    else:
+        tmp_path = os.fspath(data)
     try:
+        if owns_tmp:
+            prepare_pdf_file(tmp_path, log)
         # Keep pg["text"] at base here so reports retain base vs clean diffs;
         # build_final_pages / build_content apply cleanup unconditionally.
         metadata, npages, reports_iter = process_pdf_stream(
@@ -742,10 +700,11 @@ def process_pdf_bytes(data, detector, filename="upload.pdf", log=lambda m: None,
             counts[cat] = counts.get(cat, 0) + 1
         changes = collect_changes(reports)
     finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        if owns_tmp:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
     return {
         "filename": filename,
@@ -795,9 +754,13 @@ def process_docx_bytes(data, detector, filename="upload.docx", log=lambda m: Non
     retained. Coordinates are not retained, but finished pages can be written
     as TXT, DOCX or PDF.
     """
-    with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
-        tmp.write(data)
-        tmp_path = tmp.name
+    owns_tmp = not isinstance(data, (str, os.PathLike))
+    if owns_tmp:
+        with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+    else:
+        tmp_path = os.fspath(data)
     image_files = [] if image_dir is not None else None
     fonts_by_paragraph = []
     try:
@@ -805,10 +768,11 @@ def process_docx_bytes(data, detector, filename="upload.docx", log=lambda m: Non
                                              image_files=image_files,
                                              font_names_by_paragraph=fonts_by_paragraph)
     finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        if owns_tmp:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
     chunks = _chunk_paragraphs(paragraphs)
 
@@ -852,9 +816,6 @@ def process_docx_bytes(data, detector, filename="upload.docx", log=lambda m: Non
             base, clean, decision = chunk, finish.clean_page(chunk), 'pass-through'
             scan_result = finish.scan.scan_text(clean)
         else:
-            # The pinned JS currently throws ReferenceError in these two
-            # branches (missing orderZawgyi/orderUnicode bindings). Keep the
-            # existing Python conversion operational; this is a known gap.
             finished = finish.finish_text(chunk, source='parse', source_encoding=chosen)
             base, clean, decision, scan_result = (finished['base'], finished['clean'],
                                                    finished['decision'], finished['scan'])
@@ -928,3 +889,19 @@ def build_final_pages(job):
         page["marked"] = page_markup(page)
         out.append(page)
     return out
+
+
+def finalize_job(job):
+    """Finish parsing into self-contained pages for any requested writer.
+
+    The source and extraction records are not needed to render these pages.
+    Reports and metadata remain available to preview and service callers.
+    """
+    pages = build_final_pages(job)
+    result = dict(job)
+    result["content"] = build_content(job, finished_pages=pages)
+    result["pages"] = pages
+    return result
+
+
+from myangustis_parser.workflow.requested import render_and_scan

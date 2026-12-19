@@ -205,6 +205,35 @@ def _ordered_parts(names):
     return ordered
 
 
+
+def validate_docx_archive(z):
+    """Validate the central directory before any member is decompressed."""
+    infos = z.infolist()
+    if len(infos) > MAX_ENTRIES:
+        raise ValueError(
+            f"docx has {len(infos)} entries; the cap is {MAX_ENTRIES}")
+    names = {info.filename for info in infos}
+    if '[Content_Types].xml' not in names or DOCUMENT_XML not in names:
+        raise ValueError('ZIP package is not a valid DOCX document')
+    for info in infos:
+        name = info.orig_filename
+        if '\\' in name or '\0' in name or name.startswith('/') or '..' in name.split('/'):
+            raise ValueError(f"DOCX contains an unsafe member name {name!r}")
+        if info.flag_bits & 1:
+            raise ValueError(f"DOCX member {name!r} is encrypted")
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError(f"DOCX member {name!r} uses unsupported compression")
+        if info.file_size > MAX_MEMBER_MB * 1024 * 1024:
+            raise ValueError(f"DOCX member {name!r} exceeds the {MAX_MEMBER_MB} MB cap")
+        if info.file_size / max(info.compress_size, 1) > MAX_MEMBER_RATIO:
+            raise ValueError(f"DOCX member {name!r} exceeds the {MAX_MEMBER_RATIO}x compression-ratio cap")
+    total = sum(info.file_size for info in infos)
+    if total > MAX_TOTAL_MB * 1024 * 1024:
+        raise ValueError(
+            f"docx expands to {total} bytes; the cap is "
+            f"{MAX_TOTAL_MB} MB")
+
+
 def extract_docx_paragraphs(docx_path, *, image_dir=None, image_files=None,
                             font_names_by_paragraph=None):
     """Return the document's paragraphs (all text parts) as plain strings.
@@ -224,30 +253,7 @@ def extract_docx_paragraphs(docx_path, *, image_dir=None, image_files=None,
     paragraphs = []
     written = {}
     with zipfile.ZipFile(docx_path) as z:
-        infos = z.infolist()
-        if len(infos) > MAX_ENTRIES:
-            raise ValueError(
-                f"docx has {len(infos)} entries; the cap is {MAX_ENTRIES}")
-        names = {info.filename for info in infos}
-        if '[Content_Types].xml' not in names or DOCUMENT_XML not in names:
-            raise ValueError('ZIP package is not a valid DOCX document')
-        for info in infos:
-            name = info.orig_filename
-            if '\\' in name or '\0' in name or name.startswith('/') or '..' in name.split('/'):
-                raise ValueError(f"DOCX contains an unsafe member name {name!r}")
-            if info.flag_bits & 1:
-                raise ValueError(f"DOCX member {name!r} is encrypted")
-            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-                raise ValueError(f"DOCX member {name!r} uses unsupported compression")
-            if info.file_size > MAX_MEMBER_MB * 1024 * 1024:
-                raise ValueError(f"DOCX member {name!r} exceeds the {MAX_MEMBER_MB} MB cap")
-            if info.file_size / max(info.compress_size, 1) > MAX_MEMBER_RATIO:
-                raise ValueError(f"DOCX member {name!r} exceeds the {MAX_MEMBER_RATIO}x compression-ratio cap")
-        total = sum(info.file_size for info in infos)
-        if total > MAX_TOTAL_MB * 1024 * 1024:
-            raise ValueError(
-                f"docx expands to {total} bytes; the cap is "
-                f"{MAX_TOTAL_MB} MB")
+        validate_docx_archive(z)
         members = set(z.namelist())
         prefix = f"{MARKER_OPEN}{uuid.uuid4()}-" if image_dir is not None else ""
 

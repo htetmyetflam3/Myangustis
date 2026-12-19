@@ -12,7 +12,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from myangustis_parser.entry.manager import dispatch_bytes
+from myangustis_parser.entry.index import parse_decoding, write_output_file
 
 _JOBS = {}
 _JOBS_LOCK = threading.Lock()
@@ -75,7 +75,6 @@ def create_app():
         else:
             return jsonify({"error": "only .pdf, .docx and image files are supported"}), 400
 
-        data = f.read()
         method = (request.form.get("method") or ("manual" if kind == "pdf" else "default")).lower()
         if method not in ("manual", "default"):
             return jsonify({"error": "method must be manual or default"}), 400
@@ -83,20 +82,17 @@ def create_app():
         if source_encoding not in ("auto", "unicode", "zawgyi-one"):
             return jsonify({"error": "source_encoding must be auto, unicode, or zawgyi-one"}), 400
         try:
-            with tempfile.TemporaryDirectory(prefix="myangustis-preview-") as directory:
-                result = dispatch_bytes(data, f.filename, Path(directory) / "preview.txt",
-                                        kind=kind, method=method,
-                                        include_preview=True, source_encoding=source_encoding)
+            parsed = parse_decoding(f.stream, kind=kind, filename=f.filename,
+                                    source_encoding=source_encoding)
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": str(e)}), 400
 
         job = {
-            "filename": os.path.basename(f.filename), "kind": kind, "data": data,
-            "method": method, "source_encoding": source_encoding,
-            "content": result.get("text", ""),
-            "pages": result.get("pages", 0), "counts": result.get("counts") or {},
-            "metadata": result.get("metadata") or {}, "changes": result.get("changes") or [],
-            "ocr_pages": result.get("ocrPages", []), "encoding_path": result.get("encodingPath"),
+            "filename": os.path.basename(f.filename), "kind": kind,
+            "parsed": parsed, "content": parsed.get("content", ""),
+            "pages": len(parsed.get("pages") or []), "counts": parsed.get("counts") or {},
+            "metadata": parsed.get("metadata") or {}, "changes": parsed.get("changes") or [],
+            "ocr_pages": parsed.get("ocrPages", []), "encoding_path": parsed.get("encoding_path"),
         }
         jid = _store_job(job)
         return jsonify({
@@ -150,9 +146,7 @@ def create_app():
         try:
             with tempfile.TemporaryDirectory(prefix="myangustis-finalize-") as directory:
                 target = Path(directory) / f"output.{fmt}"
-                dispatch_bytes(job["data"], job["filename"], target, kind=job["kind"],
-                               method=job["method"], include_text=False,
-                               source_encoding=job["source_encoding"])
+                write_output_file(target, job["parsed"])
                 payload = target.read_bytes()
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": str(e)}), 400

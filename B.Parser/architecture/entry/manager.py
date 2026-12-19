@@ -24,15 +24,18 @@ Public surface (kept identical to the old bridge so callers did not move):
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
-from functools import lru_cache
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 
 from myangustis_parser.resources import paths
-from myangustis_parser.workflow import ocr
-from myangustis_parser.workflow import pipeline, finish
+from myangustis_parser.entry import input as input_stage
+from myangustis_parser.entry.errors import ManagerError
+from myangustis_parser.workflow import run
+from myangustis_parser.workflow.run import ocr_image_job, ocr_pdf_job, _ocr_job
+from myangustis_parser.workflow import pipeline
 from myangustis_parser.output import render
+from myangustis_parser.workflow import requested
 
 __all__ = [
     "ManagerError",
@@ -51,12 +54,6 @@ __all__ = [
 _OUTPUT_FORMATS = ("txt", "docx", "pdf")
 # Input lanes: text PDFs, DOCX, and (OCR) a bare image file.
 _INPUT_KINDS = ("pdf", "docx", "ocr")
-_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff",
-                   ".webp", ".gif", ".bmp")
-
-
-class ManagerError(RuntimeError):
-    """A conversion failed in this parser."""
 
 
 def resolve_path(value):
@@ -69,14 +66,6 @@ def resolve_path(value):
     """
     resolved = paths.project_path(str(value))
     return resolved if resolved is not None else Path(value)
-
-
-@lru_cache(maxsize=1)
-def _detector():
-    try:
-        return pipeline.load_detector()
-    except Exception as exc:  # noqa: BLE001 - surfaced with its own message
-        raise ManagerError(str(exc)) from exc
 
 
 def mute_advisories():
@@ -105,239 +94,46 @@ def _output_format(out_path) -> str:
 
 
 def _infer_kind(filename, kind=None):
-    if kind is not None:
-        kind = str(kind).lower()
-        if kind not in _INPUT_KINDS:
-            raise ManagerError(
-                f"Unsupported input kind {kind!r} (use pdf, docx or ocr)")
-        return kind
-    name = str(filename or "").lower()
-    if name.endswith(".pdf"):
-        return "pdf"
-    if name.endswith((".docx", ".doc")):
-        return "docx"
-    if name.endswith(_IMAGE_SUFFIXES):
-        return "ocr"
-    raise ManagerError(
-        "input kind could not be inferred; pass pdf, docx or ocr")
-
-
-def _ocr_enabled() -> bool:
-    raw = (os.environ.get("PRASER_OCR") or "").strip().lower()
-    return raw not in ("0", "off", "false", "no")
-
-
-def ocr_image_job(data, filename, *, log=None):
-    """A bare image file as a one-page job (the ``ocr`` lane).
-
-    Returns the same job shape :func:`pipeline.process_bytes` produces, so a
-    caller can pass it to :func:`pipeline.build_final_pages` /
-    ``write_output_file`` without special-casing images.
-    """
-    return _ocr_job(data, os.path.basename(str(filename)), log or (lambda _m: None))
-
-
-def _ocr_job(data, name, log):
-    """A bare image file is one page of OCR text (the ``ocr`` lane)."""
-    if not _ocr_enabled():
-        raise ManagerError("OCR is disabled by PRASER_OCR")
-    if not ocr.available():
-        raise ManagerError(ocr.describe())
-    raw = ocr.ocr_image(data, suffix=Path(name).suffix or ".png")
-    finished = finish.finish_text(raw, source='ocr')
-    text = finished['base']
-    log(f"[+] {name}: OCR text ({len(text):,} characters)")
-    return {
-        "filename": name, "kind": "ocr",
-        "reports": [{"page": 1, "category": "UNKNOWN", "prob": 0.0,
-                     "base": text, "clean": finished["clean"],
-                     "decision": "ocr", "scan": finished["scan"]}],
-        "counts": {"UNKNOWN": 1}, "metadata": {}, "changes": [],
-        "pages": [{"text": text}],
-    }
-
-
-def ocr_pdf_job(data, filename="input.pdf", *, log=None):
-    """OCR every page of a PDF via ``workflow.ocr`` and finish via ``finish_text``."""
-    log = log or (lambda _m: None)
-    if not _ocr_enabled():
-        raise ManagerError("OCR is disabled by PRASER_OCR")
-    if not ocr.available():
-        raise ManagerError(ocr.describe())
-
-    from myangustis_parser.extract.decrypt import (
-        decrypt_pdf,
-        expand_object_streams,
-        has_object_streams,
-        is_encrypted_pdf,
-    )
-    from myangustis_parser.extract import pdf_extract
-
-    name = os.path.basename(str(filename or "input.pdf"))
-    raw = bytes(data)
-    if is_encrypted_pdf(raw):
-        raw = decrypt_pdf(raw, log)
-    if has_object_streams(raw):
-        raw = expand_object_streams(raw, log)
-    objects = pdf_extract.parse_pdf_objects(raw)
-    root = pdf_extract.find_root_pages(objects)
-    pdf_pages = pdf_extract.collect_pages(objects, root) if root else []
-    if not pdf_pages:
-        raise ManagerError(f"No PDF pages found in {name}")
-
-    reports = []
-    pages = []
-    ocr_pages = []
-    for page_number in range(1, len(pdf_pages) + 1):
-        raw_text = ocr.ocr_pdf_page(raw, page_number, objects=objects, log=log) or ""
-        finished = finish.finish_text(raw_text, source="ocr")
-        base = finished["base"]
-        reports.append({
-            "page": page_number,
-            "category": "UNKNOWN",
-            "prob": 0.0,
-            "base": base,
-            "clean": finished["clean"],
-            "decision": "ocr",
-            "scan": finished["scan"],
-        })
-        pages.append({"text": base})
-        ocr_pages.append(page_number)
-        log(f"    Page {page_number}/{len(pdf_pages)}: OCR ({len(base.strip()):,} chars)")
-
-    return {
-        "filename": name,
-        "kind": "ocr",
-        "reports": reports,
-        "counts": {"UNKNOWN": len(pdf_pages)},
-        "metadata": {},
-        "changes": pipeline.collect_changes(reports),
-        "pages": pages,
-        "ocrPages": ocr_pages,
-    }
-
-
-# ECMAScript String.trim whitespace (Python str.strip differs for BOM and
-# several control characters). Used for JS OCR routing and success checks.
-_JS_TRIM_CHARS = ('\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680'
-                  '\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
-                  '\u2028\u2029\u202f\u205f\u3000\ufeff')
-
-
-def _ocr_pdf_image_pages(job, data, log):
-    """OCR image-only PDF pages; returns the 1-based page numbers that worked.
-
-    A page qualifies exactly as in the JS branch: it carries an image and has
-    fewer than 8 characters of extractable text. Nothing else is touched, and
-    a failure leaves the page as it was.
-    """
-    pages = job.get("pages") or []
-    # JS String.length counts UTF-16 code units, not Unicode code points.
-    targets = [i for i, page in enumerate(pages)
-               if page.get("has_img") and len(str(page.get("text") or "").strip(_JS_TRIM_CHARS).encode('utf-16-le', 'surrogatepass')) // 2 < 8]
-    if not targets:
-        return []
-    if not _ocr_enabled():
-        log("[i] OCR disabled (PRASER_OCR=off); image-only pages left empty")
-        return []
-    if not ocr.available():
-        log(f"[i] {ocr.describe()}; image-only pages left empty")
-        return []
-
-    from myangustis_parser.extract.decrypt import (decrypt_pdf, expand_object_streams, has_object_streams,
-                         is_encrypted_pdf)
-    from myangustis_parser.extract import pdf_extract
-
-    # The pipeline rewrites encrypted / object-stream PDFs before parsing, so
-    # the OCR lane must look at the same prepared bytes or it sees no pages.
-    raw = data
-    if is_encrypted_pdf(raw):
-        raw = decrypt_pdf(raw, log)
-    if has_object_streams(raw):
-        raw = expand_object_streams(raw, log)
-    objects = pdf_extract.parse_pdf_objects(raw)
-    done = []
-    for index in targets:
-        try:
-            text = ocr.ocr_pdf_page(raw, index + 1, objects=objects, log=log)
-        except Exception as exc:  # noqa: BLE001 - OCR never fails the parse
-            log(f"    Page {index + 1}: OCR skipped ({exc})")
-            continue
-        if text and text.strip(_JS_TRIM_CHARS):
-            # JS replaces only page.text, leaving the PDF report and original
-            # lines unchanged. Its final markup prefers any existing nonempty
-            # lines over this text, even after successful OCR.
-            pages[index]["text"] = text
-            pages[index]["_ocr_supplied"] = True
-            done.append(index + 1)
-            log(f"    Page {index + 1}: OCR supplied the text (image-only page)")
-    return done
-
-
-def _ocr_docx_images(files, log):
-    """OCR pictures extracted from a DOCX; returns ``(replacements, ids)``."""
-    if not files:
-        return {}, []
-    replacements = {item["marker"]: "" for item in files}
-    if not _ocr_enabled() or not ocr.available():
-        log(f"[i] {ocr.describe() if _ocr_enabled() else 'OCR disabled'}; "
-            "embedded DOCX images left as placeholders (removed)")
-        return replacements, []
-    recognized = []
-    for item in files:
-        try:
-            data = Path(item["path"]).read_bytes()
-            text = ocr.ocr_image(data, suffix=Path(item["path"]).suffix)
-            replacements[item["marker"]] = (text or "").strip(_JS_TRIM_CHARS)
-            if replacements[item["marker"]]:
-                recognized.append(item["id"])
-                log(f"    DOCX image {item['id']}: OCR supplied the text")
-        except Exception as exc:  # noqa: BLE001 - OCR never fails the parse
-            log(f"    DOCX image {item['id']}: OCR skipped ({exc})")
-    return replacements, recognized
-
-
-def prepare_job(data, name, *, kind, source_encoding="auto", text_layout=None, log=None):
-    """Extract and finish a document, including embedded-image OCR."""
-    kind = _infer_kind(name, kind)
-    if source_encoding not in ("auto", "unicode", "zawgyi-one"):
-        raise ManagerError(f"Unknown source encoding {source_encoding!r}")
-    log = log or (lambda _m: None)
-    ocr_pages = []
-    image_dir = None
     try:
-        if kind == "ocr":
-            job = _ocr_job(data, name, log)
-            ocr_pages = [1]
-        elif kind == "docx":
-            # Pictures are extracted to a scratch dir, OCR'd before chunk
-            # cleaning and structural scanning; the dir never outlives the call.
-            image_dir = tempfile.mkdtemp(prefix="myangustis-docx-img-")
-            job = pipeline.process_docx_bytes(
-                data, _detector(), filename=name, log=log, image_dir=image_dir,
-                image_ocr=_ocr_docx_images, source_encoding=source_encoding)
-            ocr_pages = job.pop("ocr_pages", [])
-        else:
-            job = pipeline.process_bytes(
-                data, kind, _detector(), filename=name, log=log,
-                text_layout=text_layout, source_encoding=source_encoding)
-            ocr_pages = _ocr_pdf_image_pages(job, data, log)
+        return input_stage.infer_kind(filename, kind)
+    except input_stage.InputError as exc:
+        raise ManagerError(str(exc)) from exc
+
+
+def prepare_job(data, name, *, kind, source_encoding="auto", text_layout=None,
+                log=None, chunk_size=64 * 1024):
+    """Prepare the input, then hand it to the decoding stage."""
+    kind = _infer_kind(name, kind)
+    log = log or (lambda _m: None)
+    try:
+        context = (nullcontext(data) if isinstance(data, input_stage.PreparedInput)
+                   else input_stage.init_input(data, filename=name, kind=kind, chunk_size=chunk_size, log=log))
+        with context as prepared:
+            if prepared.kind != kind:
+                raise ManagerError("prepared input kind does not match requested kind")
+            log(f"[+] {name}: {prepared.size:,} bytes")
+            prepared = replace(prepared, filename=os.path.basename(str(name)))
+            return run.parse_prepared(prepared, source_encoding=source_encoding,
+                                      text_layout=text_layout, log=log)
     except ManagerError:
         raise
     except (OSError, ValueError, RuntimeError) as exc:
         raise ManagerError(f"{name}: {exc}") from exc
-    finally:
-        if image_dir is not None:
-            shutil.rmtree(image_dir, ignore_errors=True)
 
-    job["ocrPages"] = ocr_pages
-    return job
+
+def parse_job(data, name, *, kind=None, source_encoding="auto", text_layout=None, log=None,
+              chunk_size=64 * 1024):
+    """Parse and finish a document, without writing an output file."""
+    job = prepare_job(data, name, kind=kind, source_encoding=source_encoding,
+                      text_layout=text_layout, log=log, chunk_size=chunk_size)
+    job["sourceEncoding"] = source_encoding
+    return pipeline.finalize_job(job)
 
 
 def _convert(data, filename, out_path, *, kind, method=None,
              include_text=True, include_preview=False, source_encoding="auto",
-             caller="site", text_layout=None, log=None):
-    """Run this parser's pipeline on bytes and write the requested output.
+             caller="site", text_layout=None, log=None, chunk_size=64 * 1024):
+    """Run this parser's pipeline on an input and write the requested output.
 
     The returned dict keeps the field names the site, the CLI and the JSON
     job contract already use (``file``, ``text``, ``pages``, ``counts``,
@@ -358,23 +154,20 @@ def _convert(data, filename, out_path, *, kind, method=None,
 
     default_name = {"pdf": "input.pdf", "docx": "input.docx"}.get(kind, "input.png")
     name = os.path.basename(str(filename or default_name))
-    if not isinstance(data, (bytes, bytearray, memoryview)):
-        raise TypeError("data must be bytes")
-    data = bytes(data)
     out_path = resolve_path(out_path)
 
-    log(f"[+] {name}: {len(data):,} bytes -> .{out_format}")
-    job = prepare_job(data, name, kind=kind, source_encoding=source_encoding,
-                      text_layout=text_layout, log=log)
+    log(f"[+] {name}: converting to .{out_format}")
+    job = parse_job(data, name, kind=kind, source_encoding=source_encoding,
+                    text_layout=text_layout, log=log, chunk_size=chunk_size)
     ocr_pages = job["ocrPages"]
 
     page_count = len(job.get("reports") or [])
 
-    pages = pipeline.build_final_pages(job)
+    pages = job["pages"]
     counts = job.get("counts") or {}
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     try:
-        written_path, pos_report = pipeline.render_and_scan(out_path, pages, counts, name)
+        written_path, pos_report = requested.write_output_file(out_path, pages, counts=counts, filename=name)
     except (OSError, ValueError, RuntimeError) as exc:
         raise ManagerError(f"could not finish {out_path}: {exc}") from exc
 
@@ -394,7 +187,7 @@ def _convert(data, filename, out_path, *, kind, method=None,
         "ocrPages": ocr_pages,
     }
     if include_text:
-        result["text"] = pipeline.build_content(job, kind)
+        result["text"] = job["content"]
     if include_preview:
         result["changes"] = job.get("changes") or []
     if job.get("encoding_path"):
@@ -410,7 +203,7 @@ def dispatch_path(in_path, out_path, *, kind=None, filename=None, method=None,
     source = resolve_path(in_path)
     if not source.is_file():
         raise ManagerError(f"Input not found: {source}")
-    return _convert(source.read_bytes(), filename or source.name, out_path,
+    return _convert(source, filename or source.name, out_path,
                     kind=kind, method=method,
                     include_text=include_text, include_preview=include_preview,
                     source_encoding=source_encoding, caller=caller,
@@ -433,31 +226,15 @@ def dispatch_bytes(data, filename, out_path, *, kind, method=None,
 
 def dispatch_stream(source, out_path, *, filename, kind=None, method=None,
                     include_text=False, include_preview=False,
-                    source_encoding="auto", caller="local", log=None,
+                    source_encoding="auto", caller="local", log=None, text_layout=None,
                     chunk_size=64 * 1024):
-    """Convert from an opened binary stream.
-
-    The stream is read in bounded chunks by this process (the caller keeps
-    ownership of the source), then handed to the same pipeline as the bytes
-    path. Keeping the signature mirrors the old local-caller bridge, so
-    existing local dispatch code does not change.
-    """
+    """Convert from a caller-owned binary stream using bounded input chunks."""
     if not callable(getattr(source, "read", None)):
         raise TypeError("source must be an opened binary stream")
-    chunks = []
-    while True:
-        chunk = source.read(chunk_size)
-        if not isinstance(chunk, (bytes, bytearray, memoryview)):
-            raise TypeError("source must yield bytes")
-        if not chunk:
-            break
-        chunks.append(bytes(chunk))
-    kind = _infer_kind(filename, kind)
-    return dispatch_bytes(b"".join(chunks), os.path.basename(filename), out_path,
-                          kind=kind, method=method,
-                          include_text=include_text,
-                          include_preview=include_preview,
-                          source_encoding=source_encoding, caller=caller, log=log)
+    return _convert(source, os.path.basename(filename), out_path, kind=kind,
+                    method=method, include_text=include_text,
+                    include_preview=include_preview, source_encoding=source_encoding,
+                    caller=caller, log=log, text_layout=text_layout, chunk_size=chunk_size)
 
 
 def dispatch_ocr(in_path, out_path, *, filename=None,
@@ -476,24 +253,26 @@ def dispatch_ocr(in_path, out_path, *, filename=None,
             "OCR mode supports PDF and image inputs; run without --ocr to parse DOCX "
             "(embedded DOCX images are still OCR'd)"
         )
-    data = source.read_bytes()
-    log(f"[+] {name}: {len(data):,} bytes -> .{out_format} (OCR)")
+    log(f"[+] {name}: converting to .{out_format} (OCR)")
     try:
-        if kind == "ocr":
-            job = _ocr_job(data, name, log)
-            job["ocrPages"] = [1]
-        else:
-            job = ocr_pdf_job(data, name, log=log)
+        with input_stage.init_input(source, filename=name, kind=kind, log=log) as prepared:
+            data = prepared.path.read_bytes()
+            if kind == "ocr":
+                job = _ocr_job(data, name, log)
+                job["ocrPages"] = [1]
+            else:
+                job = ocr_pdf_job(data, name, log=log)
     except ManagerError:
         raise
     except (OSError, ValueError, RuntimeError) as exc:
         raise ManagerError(f"{name}: {exc}") from exc
 
-    pages = pipeline.build_final_pages(job)
+    job = pipeline.finalize_job(job)
+    pages = job["pages"]
     counts = job.get("counts") or {}
     Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     try:
-        written_path, pos_report = pipeline.render_and_scan(out_path, pages, counts, name)
+        written_path, pos_report = requested.write_output_file(out_path, pages, counts=counts, filename=name)
     except (OSError, ValueError, RuntimeError) as exc:
         raise ManagerError(f"could not finish {out_path}: {exc}") from exc
 
@@ -512,7 +291,7 @@ def dispatch_ocr(in_path, out_path, *, filename=None,
         "ocrPages": job.get("ocrPages") or [],
     }
     if include_text:
-        result["text"] = pipeline.build_content(job, "ocr")
+        result["text"] = job["content"]
     if include_preview:
         result["changes"] = job.get("changes") or []
     return result

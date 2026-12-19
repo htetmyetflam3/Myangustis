@@ -51,3 +51,40 @@ def expand_object_streams(data, log=lambda m: None):
     out = _rewrite(data)
     log(f"[+] PDF uses object streams; expanded with pypdf ({len(data):,} -> {len(out):,} bytes)")
     return out
+
+
+def scan_pdf_markers(path, chunk_size=64 * 1024):
+    """Find preparation markers without loading the PDF into memory."""
+    found_encrypted = found_objects = False
+    tail = b''
+    with open(path, 'rb') as source:
+        while True:
+            chunk = source.read(chunk_size)
+            if not chunk:
+                break
+            data = tail + chunk
+            found_encrypted = found_encrypted or _ENCRYPT_MARK in data
+            found_objects = found_objects or _OBJSTM_MARK in data
+            if found_encrypted and found_objects:
+                break
+            tail = data[-(max(len(_ENCRYPT_MARK), len(_OBJSTM_MARK)) - 1):]
+    return found_encrypted, found_objects
+
+
+def prepare_pdf_file(path, log=lambda message: None):
+    """Rewrite only PDFs that require decryption or object-stream expansion.
+
+    The path must be a disposable input-stage copy. Clean PDFs are only
+    scanned in bounded chunks; pypdf's rewrite currently uses memory.
+    """
+    encrypted, objects = scan_pdf_markers(path)
+    if not (encrypted or objects):
+        return
+    from pathlib import Path
+    target = Path(path)
+    raw = target.read_bytes()
+    if encrypted:
+        raw = decrypt_pdf(raw, log)
+    if has_object_streams(raw):
+        raw = expand_object_streams(raw, log)
+    target.write_bytes(raw)

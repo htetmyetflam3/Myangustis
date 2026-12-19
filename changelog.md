@@ -73,3 +73,15 @@
 - Parser-chain guard: 5 passed. Parser discovery: 301 tests, 7 previously recorded failing DOCX font-evidence and PDF page-routing subcases, 4 skipped.
 - Engine: 45 tests, 1 skipped. Translation: 240 passed. Scraper: 12 passed. Shared: 15 tests, 1 skipped. Tools: 28 passed, including 14 archive tests.
 - Archive tests cover Ctrl+C, journal recovery, disk-full handling, byte-for-byte Parquet contents and fake SSH. The actual shared-host SSH connection was not tested.
+
+## [Unreleased] - 2026-12-19
+
+### Changed
+- Separate Python parser input preparation, parsing/OCR orchestration and output publishing; reuse finished pages for API finalization.
+- Prepare encrypted and object-stream PDFs before parsing, and index ordinary PDF objects on disk instead of retaining all object bodies in memory.
+- Compare the Python and reference JavaScript parser branches in `B.Parser/differentiate.md`.
+
+### Test record
+- Current parser discovery: 321 tests, the same 7 previously recorded DOCX font-evidence and PDF page-routing subcase failures. Parser-chain guard: 5 passed. OCR script: 13 checks passed with a stub OCR backend.
+- Engine: 45 tests, 1 skipped; translation: 240 passed; scraper: 12 passed; shared: 15 tests, 1 skipped; tools: 28 passed. The tools test run required `fastparquet` and `python-dotenv` in addition to the workspace setup.
+- No real-book JavaScript/Python accuracy or performance comparison was run.
