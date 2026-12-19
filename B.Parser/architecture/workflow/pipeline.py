@@ -33,6 +33,7 @@ from myangustis_parser.extract.decrypt import (
 )
 from myangustis_parser.normalize.rabbit import Rabbit
 from myangustis_parser.normalize.detector import contains_myanmar, has_only_zawgyi_fonts
+from myangustis_parser.resources.font_names import has_only_unicode_fonts
 from myangustis_parser.normalize.cleanup import cleanup_text, order_text
 from myangustis_parser.extract.docx_extract import extract_docx_paragraphs, strip_image_markers
 from myangustis_parser.normalize.mm_score import score_text
@@ -398,6 +399,7 @@ def process_pdf_stream(pdf_path, detector, log=lambda m: None,
             raw = pg["text"]
             lane_log.stem(idx + 1, pg.get("lane_trace", ()))
             named_zawgyi = has_only_zawgyi_fonts(pg.get("font_names"))
+            unicode_font = has_only_unicode_fonts(pg.get("font_names"))
             parsing_path = 'legacy' if pg.get('decode_kind') == 'legacy' else 'font-cmap'
             # The legacy lane's two orderings are chosen by the identified code
             # page: the face's own name says it (wininnwa/ayar), and a face whose
@@ -420,7 +422,8 @@ def process_pdf_stream(pdf_path, detector, log=lambda m: None,
             result = finish.finish_pdf_page(raw, parsing_path=parsing_path,
                                             zawgyi_codepage=named_zawgyi,
                                             source_encoding=source_encoding,
-                                            legacy_layout=legacy_layout)
+                                            legacy_layout=legacy_layout,
+                                            unicode_font=unicode_font)
             base, cleaned = result['base'], result['clean']
             cat = result['category']
             rep = {'page': idx + 1, 'category': cat, 'prob': 1.0 if cat == 'ZAWGYI' else 0.0,

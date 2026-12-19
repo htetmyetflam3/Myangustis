@@ -72,6 +72,20 @@ class PageRoutingTests(unittest.TestCase):
                 self.assertEqual(result['reports'][0]['category'], 'UNICODE')
                 self.assertEqual(result['reports'][0]['text_path'], 'zawcode')
 
+    def test_registered_unicode_font_prevents_rabbit_reconversion(self):
+        text = 'ေြက' * 7
+        mapping = tounicode([(b'01', text.encode('utf-16-be').hex().encode())])
+        fonts = {10: b'<< /Type /Font /Subtype /TrueType /BaseFont /Pyidaungsu-Bold /ToUnicode 11 0 R >>',
+                 11: (b'<< >>', mapping)}
+        content = b'BT /F 12 Tf 1 0 0 1 10 700 Tm <01> Tj ET'
+        pdf = simple_page_pdf({'F': 10}, content, fonts=fonts)
+
+        result = process_pdf_bytes(pdf, detector=object())
+        report = result['reports'][0]
+        self.assertEqual(report['decision'], 'pass-through')
+        from myangustis_parser.workflow.finish import finish_pdf_page
+        self.assertEqual(finish_pdf_page(text, unicode_font=True)['finished'], text)
+
     def test_page_tree_preserves_generations_deduplicates_and_rejects_cycles(self):
         from myangustis_parser.extract.pdf_extract import collect_pages, find_root_pages
         objects = {(1, 0): b'<< /Type /Catalog /Pages 2 1 R >>',

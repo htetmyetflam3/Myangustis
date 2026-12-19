@@ -31,6 +31,7 @@ from myangustis_parser.extract.pdf_fonts import (                               
     LEGACY_CODE_PAGES,                                              # noqa: E402
     CmapIdentityMap,
     DocumentDecoding,
+    FontDecoder,
     FontResourceLoader,
     IDENTITY,
     LegacyAyarMap,
@@ -645,6 +646,58 @@ class ToUnicodeTrustTest(unittest.TestCase):
         mapping = PE.parse_tounicode_stream(tu)
         self.assertEqual([mapping[c] for c in (1, 2, 3)],
                          ["\u1000", "\u1001", "\u1002"])
+
+    def test_array_bfrange_tokens_do_not_create_scalar_ranges(self):
+        """Hex strings within an array are not scalar range operands."""
+        tu = (b"begincmap\n"
+              b"1 beginbfchar <0033> <0050> endbfchar\n"
+              b"1 beginbfrange <0086> <0088> <1000> endbfrange\n"
+              b"1 beginbfrange <00B3> <00B7> "
+              b"[<0020> <102E> <102D102F> <1030> <1010>] "
+              b"endbfrange\nendcmap")
+        mapping = PE.parse_tounicode_stream(tu)
+        self.assertEqual(mapping[0x33], "P")
+        self.assertEqual([mapping[c] for c in (0x86, 0x87, 0x88)],
+                         ["\u1000", "\u1001", "\u1002"])
+        self.assertEqual([mapping[c] for c in range(0xB3, 0xB8)],
+                         [" ", "\u102E", "\u102D\u102F", "\u1030", "\u1010"])
+
+    def test_conflicting_space_map_only_overrides_space_entries(self):
+        """Font cmap recovery must not replace valid ToUnicode with PUA."""
+        mapping = PE.ToUnicodeMap()
+        mapping.by_width[2] = {}
+        for code in range(1, 6):
+            mapping[code] = " "
+            mapping.by_width[2][code] = " "
+        mapping[0x1B3] = "\u103c\u102d\u102f"
+        mapping.by_width[2][0x1B3] = "\u103c\u102d\u102f"
+        own_gids = {code: ord("A") + code for code in range(1, 5)}
+        own_gids[5] = 0xE000  # not text: a subset cmap's private-use slot
+        own_gids[0x1B3] = 0xE2F1  # valid ToUnicode must beat this glyph slot
+        decoder = FontDecoder("F", subtype="Type0", is_cid=True,
+                              to_unicode=mapping, own_gids=own_gids,
+                              doc=DocumentDecoding("font"))
+
+        self.assertTrue(decoder.conflicting_space_map)
+        self.assertEqual(decoder.decode_code(1, 1, 2), "B")
+        self.assertEqual(decoder.decode_code(5, 5, 2), " ")
+        self.assertEqual(decoder.decode_code(0x1B3, 0x1B3, 2),
+                         "\u103c\u102d\u102f")
+
+    def test_private_use_glyph_cmap_values_are_not_text(self):
+        decoder = FontDecoder("F", subtype="Type0", is_cid=True,
+                              own_gids={1: 0xE000}, doc=DocumentDecoding("font"))
+        self.assertIsNone(decoder.decode_code(1, 1, 2))
+        self.assertEqual(decoder.decode(b"\x00\x01"), "[0001]")
+
+        # An explicit PDF /ToUnicode destination is authoritative, even if it
+        # deliberately uses a private-use character.
+        mapping = PE.ToUnicodeMap()
+        mapping[1] = "\uE000"
+        mapping.by_width[2] = {1: "\uE000"}
+        explicit = FontDecoder("F", subtype="Type0", is_cid=True,
+                               to_unicode=mapping, doc=DocumentDecoding("font"))
+        self.assertEqual(explicit.decode_code(1, 1, 2), "\uE000")
 
     def test_bfrange_width_is_capped(self):
         """A range wider than 0x10000 codes is skipped whole instead of

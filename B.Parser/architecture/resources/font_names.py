@@ -114,7 +114,10 @@ def legacy_layout_for_font(base_font) -> dict:
 
 
 def is_unicode_font(name) -> bool:
-    return normalise_font_name(name) in UNICODE_FACES
+    """Recognise a registered Unicode face and its named style variants."""
+    normalized = normalise_font_name(name)
+    return any(normalized == face or (len(face) >= 6 and normalized.startswith(face))
+               for face in UNICODE_FACES)
 
 
 def has_only_unicode_fonts(font_names) -> bool:

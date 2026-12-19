@@ -89,15 +89,21 @@ def finalize_pdf_output(text, decision):
 
 
 def finish_pdf_page(text, *, parsing_path='font-cmap', zawgyi_codepage=False,
-                    source_encoding='auto', legacy_layout=None):
-    """Finish a decoded PDF page."""
+                    source_encoding='auto', legacy_layout=None, unicode_font=False):
+    """Finish a decoded PDF page.
+
+    A registered Unicode face is positive source-encoding evidence: its
+    ToUnicode/font mappings already yield Unicode, so text-shape heuristics
+    must not send the same characters through Rabbit a second time.
+    """
     if parsing_path not in ('font-cmap', 'legacy'):
         raise ValueError('Unknown parsing path')
     if source_encoding not in ('auto', 'unicode', 'zawgyi-one'):
         raise ValueError('Unknown source encoding')
     swap = (lambda value: value) if zawgyi_codepage else zawcode_slot_candidate
     evidence = judgement.judge_page_lines(text.split('\n'), swap)
-    decision = judgement.select_page_decision(evidence, parsing_path, zawgyi_codepage)
+    decision = ('pass-through' if unicode_font and source_encoding != 'zawgyi-one' else
+                judgement.select_page_decision(evidence, parsing_path, zawgyi_codepage))
     if decision == 'pass-through':
         finished = text
     elif decision == 'legacy':

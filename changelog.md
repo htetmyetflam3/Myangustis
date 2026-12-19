@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-12-18
+
+### Fixed
+- The Python PDF reader now parses scalar and array-form `/ToUnicode` `bfrange` entries without overlapping them. Conflicting font-cmap recovery is limited to blanked space entries, private-use glyph IDs are not emitted as text, and registered Unicode font variants are not re-converted by Rabbit.
+
+### Test record
+- Required parser-chain guard: 5 passed. Full parser discovery: 305 tests, 7 previously recorded DOCX-font-evidence and PDF-page-routing failing subcases, 4 skipped.
+- Font decoding: 99 tests, 1 skipped. Engine: 45 tests, 1 skipped. Translation: 240 passed. Scraper: 12 passed. Shared: 15 tests, 1 skipped. Tools: 28 passed.
+
 ## [1.0.0] - 2026-11-20
 
 ### Added
