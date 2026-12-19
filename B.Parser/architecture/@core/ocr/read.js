@@ -23,9 +23,12 @@ export function validateImage(head) {
 // never a re-encoded copy (OCR never encodes).
 import { collectA } from "../../@entry/helper/collect.js";
 
-export async function prepareOcr(metadata, object) {
+export async function prepareOcr(metadata, object, { onScratch = () => {} } = {}) {
   let landed = null;
-  for await (const item of collectA(object)) landed = item;
+  for await (const item of collectA(object)) {
+    if (item.path) onScratch(item.path);
+    landed = item;
+  }
   if (!landed) throw new TypeError("prepareOcr: empty input");
   return {
     kind: "ocr",

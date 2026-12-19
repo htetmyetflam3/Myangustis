@@ -11,11 +11,18 @@ For almost everything, use the one function:
 convert() runs the whole chain (take in -> prepare -> parse -> write
 the requested file) and returns { file, from, to, pages, counts, ocrPages }.
 
-The three stages are also exported individually for callers that
-need to compose them themselves (e.g. parse many files, write later):
-  InitInput        stage 1: take a file in and prepare it
-  parseDecoding    stage 2: prepared file -> marked-up page strings
-  writeOutputFile  stage 3: page strings -> .pdf / .docx / .txt file
+The stages are also exported individually for callers that need to compose
+them themselves (e.g. parse many files, write later):
+  InitInput             stage 1: take a file in and prepare it
+  withPreparedInput     scoped stage 1: release scratch after a callback
+  releasePreparedInput  explicit cleanup for direct InitInput callers
+  parseDecoding         stage 2: prepared input -> marked-up page strings
+  writeOutputFile       stage 3: parsed result -> .pdf / .docx / .txt file
+
+writeOutputFile also accepts the complete parseDecoding result, so the same
+finished pages can be rendered to multiple formats without reopening the
+source. Its optional scan: true mode scans with Engine POS before the atomic
+publication; the default remains the historical no-POS writer.
 
 See MAP.md for the one-page map of this whole directory.
 */
@@ -34,6 +41,10 @@ advisoryOnce(
 );
 
 export { convert } from "./convert.js";
-export { InitInput } from "./architecture/@entry/init.js";
+export {
+  InitInput,
+  withPreparedInput,
+  releasePreparedInput,
+} from "./architecture/@entry/init.js";
 export { parseDecoding } from "./architecture/@core/run.js";
 export { writeOutputFile } from "./architecture/@core/requested.js";
