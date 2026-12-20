@@ -135,6 +135,8 @@ For a step-by-step walkthrough, live-upload verification, and cloud VM notes, se
 
 ### Simple setup: connect your personal Google Drive once
 
+For a guided wizard, run `npm run drive:setup` from `Bot/` after installing dependencies.
+
 1. In Google Cloud Console, create/select a project and enable **Google Drive API**.
 2. In **Google Auth Platform → Audience**, add the Google account you will use as a **Test user** while the app is in Testing.
 3. Create a **Web application** OAuth client. Add this exact **Authorized redirect URI** (leave JavaScript origins blank):

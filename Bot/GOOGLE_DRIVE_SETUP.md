@@ -19,7 +19,26 @@ Keep `Bot/.env`, the Telegram session, OAuth credentials and the database privat
 never commit them or paste them into chat. Configure Telegram API credentials and
 sign in as described in [README.md](README.md#-telegram-setup-guide-api-id--hash).
 
-## 2. Set up Google Cloud and Drive
+## 2. Use the guided setup tool
+
+From `Bot/` on a computer with a browser, run:
+
+```sh
+npm run drive:setup
+```
+
+The wizard explains the Google Cloud steps, imports a downloaded **Web application**
+OAuth client JSON, preserves your other `.env` settings, starts sign-in, and checks
+Drive API access without uploading a file. You must create the Google Cloud project,
+enable the API, configure consent and download the JSON yourself; the tool cannot
+perform those console steps. Keep the downloaded JSON private and remove it securely
+when no longer needed. Never put it in the repository. The wizard needs an interactive
+terminal. For a headless VM, run it on your computer and transfer `.env` securely.
+
+A successful check is not an upload test. Follow section 3 below before relying on
+archiving. If a service account is configured, the bot prioritizes it over OAuth.
+
+### Manual alternative: Google Cloud and Drive
 
 1. In Google Cloud Console, create or select a project and enable the **Google Drive API**.
 2. Configure the OAuth consent screen in **Google Auth Platform**. For an external
