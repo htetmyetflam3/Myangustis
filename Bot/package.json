@@ -1,21 +1,13 @@
 {
-  "name": "telegram-file-archiver",
+  "name": "myangustis-telegram-bot",
   "version": "1.0.0",
-  "description": "Telegram Automatic File Archiver to Google Drive using GramJS MTProto and Google Drive API with Selective Chat Whitelisting, plus Myangustis Parser PDF/DOCX to .txt conversion",
+  "private": true,
   "type": "module",
-  "main": "index.js",
+  "engines": { "node": ">=22.13.0" },
   "scripts": {
     "start": "node index.js",
-    "dev": "node --watch index.js",
-    "drive:setup": "node scripts/google-drive-setup.js",
-    "drive:auth": "node scripts/google-drive-auth.js",
+    "identify": "node identify.js",
     "test": "node --test test/*.test.js"
   },
-  "dependencies": {
-    "better-sqlite3": "^13.2.0",
-    "dotenv": "^18.0.10",
-    "googleapis": "^191.0.0",
-    "hono": "^4.6.0",
-    "telegram": "^2.26.22"
-  }
+  "dependencies": { "dotenv": "^18.0.10" }
 }

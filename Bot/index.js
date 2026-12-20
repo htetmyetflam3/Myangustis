@@ -1,45 +1,50 @@
 import 'dotenv/config';
-import { initDatabase } from './lib/db.js';
-import { initGoogleDrive } from './lib/gdrive.js';
-import { initTelegramClient, registerMessageListener } from './lib/telegram.js';
-import { probeParser, convertibleExtensions } from './lib/parser.js';
+import fs from 'node:fs';
+import { createTelegramApi } from './lib/telegram-api.js';
+import { createBot, parseOperatorIds, parseBusinessOwner } from './lib/bot.js';
+import * as db from '../personal Bot/lib/db.js';
+import * as drive from '../personal Bot/lib/gdrive.js';
+import * as parser from '../personal Bot/lib/parser.js';
 
 async function main() {
-  console.log('====================================================');
-  console.log('  Telegram Automatic File Archiver to Google Drive  ');
-  console.log('====================================================');
-
-  // 1. Initialize Database
-  const dbPath = process.env.DATABASE_PATH || './archive.db';
-  initDatabase(dbPath);
-
-  // 2. Initialize Google Drive Service
-  initGoogleDrive();
-
-  // 2b. Check the Myangustis Parser (PDF/DOCX -> .txt conversion)
-  const parser = await probeParser();
-  if (parser.ok) {
-    const exts = convertibleExtensions();
-    console.log(`[Parser] Myangustis Parser ready (${parser.entry}). Converting: ${exts.length ? exts.join(", ") : "disabled"}`);
-  } else {
-    console.warn(`[Parser] Not available: ${parser.error}`);
-    console.warn("[Parser] Original files will still be archived; .txt conversion is skipped.");
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) throw new Error('Set TELEGRAM_BOT_TOKEN in Bot/.env.');
+  const operators = parseOperatorIds(process.env.BOT_OPERATOR_IDS);
+  const businessOwnerId = parseBusinessOwner(process.env.BUSINESS_OWNER_ID);
+  const serviceKey = process.env.GDRIVE_SERVICE_ACCOUNT_KEY_FILE;
+  const oauthConfigured = process.env.GDRIVE_CLIENT_ID && process.env.GDRIVE_CLIENT_SECRET && process.env.GDRIVE_REFRESH_TOKEN;
+  if (serviceKey && !fs.existsSync(serviceKey)) throw new Error('The configured Google service account key file does not exist.');
+  if (!serviceKey && !oauthConfigured) throw new Error('Configure Google Drive credentials in Bot/.env. Mock Drive mode is not allowed.');
+  const api = createTelegramApi(token);
+  const me = await api.call('getMe');
+  if (!me.username || !me.is_bot) throw new Error('Telegram did not return a valid bot account.');
+  db.initDatabase(process.env.DATABASE_PATH || './botfather-archive.db');
+  if (!drive.initGoogleDrive()) throw new Error('Google Drive credentials are not configured.');
+  const bot = createBot({ api, db, drive, parser, operators, businessOwnerId, botUsername: me.username });
+  console.log(`[Bot] @${me.username} is running. Normal bot chats require explicit opt-in.`);
+  console.log(businessOwnerId ? '[Bot] Business archiving is enabled for the configured owner and Telegram-selected private chats.' : '[Bot] Business archiving is disabled (BUSINESS_OWNER_ID is empty).');
+  if (businessOwnerId && !me.can_connect_to_business) console.warn('[Bot] Telegram does not report business support for this bot. Check its business/secretary mode in BotFather.');
+  console.log('[Bot] Drive credentials loaded; test a real upload to verify access.');
+  let offset = 0;
+  let stopping = false;
+  process.once('SIGINT', () => { stopping = true; });
+  process.once('SIGTERM', () => { stopping = true; });
+  while (!stopping) {
+    try {
+      const updates = await api.call('getUpdates', { offset, timeout: 25, allowed_updates: ['message', 'my_chat_member', 'business_connection', 'business_message'] }, 35000);
+      for (const update of updates) {
+        try { await bot.processUpdate(update); }
+        catch { console.error('[Bot] Could not process an update.'); }
+        offset = update.update_id + 1;
+      }
+    } catch {
+      console.error('[Bot] Telegram polling failed. Check connectivity, token, and whether a webhook or another instance is using this bot. Retrying in 5 seconds.');
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
   }
-
-  // 3. Connect Telegram MTProto Client
-  const client = await initTelegramClient();
-
-  if (client) {
-    // 4. Register Incoming Message Listener
-    registerMessageListener(client);
-    console.log('[App] Archiver service is RUNNING. Waiting for incoming Telegram messages...');
-    console.log('[App] Management commands available in Telegram DM: /chats, /monitor, /unmonitor, /monitored, /status');
-  } else {
-    console.warn('[App] Telegram client in simulation/standby mode. Fill out .env to connect live MTProto stream.');
-  }
+  console.log('[Bot] Stopped.');
 }
-
-main().catch(err => {
-  console.error('[App Fatal Error]:', err);
-  process.exit(1);
+main().catch((error) => {
+  console.error(`[Bot] Startup failed: ${error.message}`);
+  process.exitCode = 1;
 });

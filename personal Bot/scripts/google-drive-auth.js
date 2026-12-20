@@ -55,7 +55,7 @@ async function run() {
 
   if (!clientId || !clientSecret) {
     throw new Error(
-      'Set GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET in Bot/.env first. Use your Google Cloud Web application OAuth client.'
+      'Set GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET in personal Bot/.env first. Use your Google Cloud Web application OAuth client.'
     );
   }
 
@@ -131,7 +131,7 @@ async function run() {
       fs.writeFileSync(ENV_PATH, updatedEnv, { encoding: 'utf8', mode: 0o600 });
       fs.chmodSync(ENV_PATH, 0o600);
 
-      sendPage(response, 200, 'Google Drive connected', 'The refresh token is saved in Bot/.env. You can close this tab and start the bot.');
+      sendPage(response, 200, 'Google Drive connected', 'The refresh token is saved in personal Bot/.env. You can close this tab and start the bot.');
       console.log(`[Google Drive] Refresh token saved to ${ENV_PATH}`);
       console.log('[Google Drive] Setup is complete. Start normally with: npm start');
       finish();
