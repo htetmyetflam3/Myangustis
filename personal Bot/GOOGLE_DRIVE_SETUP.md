@@ -1,6 +1,6 @@
 # Google Drive and cloud setup
 
-This guide is for the real Node.js archiver (`Bot/index.js`), not the simulated
+This guide is for the real Node.js archiver (`personal Bot/index.js`), not the simulated
 Cloudflare Worker dashboard. The Google Drive connection in Arena is separate:
 connecting Arena to Drive does not supply credentials to this application.
 
@@ -10,18 +10,18 @@ Install Node.js 22.13 or newer. From the repository root, run:
 
 ```sh
 npm install
-cd Bot
+cd "personal Bot"
 npm install
 cp .env.example .env
 ```
 
-Keep `Bot/.env`, the Telegram session, OAuth credentials and the database private;
+Keep `personal Bot/.env`, the Telegram session, OAuth credentials and the database private;
 never commit them or paste them into chat. Configure Telegram API credentials and
 sign in as described in [README.md](README.md#-telegram-setup-guide-api-id--hash).
 
 ## 2. Use the guided setup tool
 
-From `Bot/` on a computer with a browser, run:
+From `personal Bot/` on a computer with a browser, run:
 
 ```sh
 npm run drive:setup
@@ -47,11 +47,11 @@ archiving. If a service account is configured, the bot prioritizes it over OAuth
    redirect URI `http://localhost:3000/oauth2callback`. This is a local callback,
    not your deployed server URL. If you change it, use the identical local URI in
    both Google Cloud and `GDRIVE_REDIRECT_URI`.
-4. Put the client ID and client secret in `Bot/.env` as `GDRIVE_CLIENT_ID` and
+4. Put the client ID and client secret in `personal Bot/.env` as `GDRIVE_CLIENT_ID` and
    `GDRIVE_CLIENT_SECRET`. Do not share them.
-5. On a computer with a browser, from `Bot/`, run `npm run drive:auth`. Open the
+5. On a computer with a browser, from `personal Bot/`, run `npm run drive:auth`. Open the
    printed link if needed, sign in as the test user and approve the requested
-   Drive access. The helper saves `GDRIVE_REFRESH_TOKEN` in `Bot/.env`.
+   Drive access. The helper saves `GDRIVE_REFRESH_TOKEN` in `personal Bot/.env`.
 6. Run `npm start`. Normal starts reuse the refresh token. In Testing, refresh
    tokens may expire after seven days; rerun the authorization if needed.
 
@@ -83,11 +83,11 @@ and outbound access to Telegram and Google APIs. A serverless dashboard or stati
 hosting service does not run this persistent MTProto listener. Install the full
 repository and both sets of dependencies on the VM. Authorize Drive locally first,
 then transfer the credentials to the VM through a secure channel; restrict access
-(e.g. `chmod 600 Bot/.env`) and never put secrets in a repository or image.
+(e.g. `chmod 600 "personal Bot/.env"`) and never put secrets in a repository or image.
 
 Run the first Telegram login interactively on the VM, then save the printed session
 in the private `.env`. Configure a service manager such as systemd with the actual
-absolute path to `Bot/` as its working directory; see the example in README.md.
+absolute path to `personal Bot/` as its working directory; see the example in README.md.
 Keep `archive.db` (or your configured `DATABASE_PATH`) on persistent storage and
 back it up securely: it contains monitoring settings, folder IDs and archive records.
 Inspect service logs and perform the real-upload check above after deployment.

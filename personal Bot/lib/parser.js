@@ -5,7 +5,7 @@
  * in-repo B.Parser chain door (`B.Parser/index.js` → `convert()`), so the bot
  * can archive both the original file and its extracted `.txt` to Google Drive.
  *
- * The Parser lives at the repository root, next to `Bot/`; its dependencies
+ * The Parser lives at the repository root, next to `personal Bot/`; its dependencies
  * (fflate, @jspawn/qpdf-wasm, …) are installed by running `npm install` at the
  * repository root. The module is loaded lazily so the bot can still archive
  * non-convertible files when the Parser is not installed.

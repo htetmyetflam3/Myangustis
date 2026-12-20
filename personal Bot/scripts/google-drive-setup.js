@@ -20,7 +20,7 @@ async function main() {
   const confirm = async (question) => /^(y|yes)$/i.test(await ask(`${question} [y/N] `));
   try {
     console.log('\nGoogle Drive setup for the Myangustis bot');
-    console.log('This wizard changes only Drive OAuth settings in Bot/.env and tests real API access.');
+    console.log('This wizard changes only Drive OAuth settings in personal Bot/.env and tests real API access.');
     console.log('Do not share your client JSON, .env, session, or refresh token.');
     console.log('\nIn Google Cloud Console:');
     console.log('  1. Create/select a project and enable Google Drive API.');
@@ -55,14 +55,14 @@ async function main() {
     if (updated.credentialsChanged && existing.GDRIVE_REFRESH_TOKEN) {
       console.log('Changing OAuth clients clears the old refresh token; you must sign in again.');
     }
-    if (!await confirm('Save these OAuth settings to Bot/.env? Other settings will be preserved.')) {
+    if (!await confirm('Save these OAuth settings to personal Bot/.env? Other settings will be preserved.')) {
       console.log('No changes made.');
       return;
     }
     writePrivateEnv(envPath, updated.contents);
     console.log('OAuth settings saved with owner-only file permissions.');
     if (Object.keys(process.env).some((key) => key.startsWith('GDRIVE_'))) {
-      console.log('WARNING: Inherited GDRIVE_ environment variables can override Bot/.env when the bot starts. Check your shell or service configuration.');
+      console.log('WARNING: Inherited GDRIVE_ environment variables can override personal Bot/.env when the bot starts. Check your shell or service configuration.');
     }
     if (existing.GDRIVE_SERVICE_ACCOUNT_KEY_FILE && fs.existsSync(path.resolve(botDir, existing.GDRIVE_SERVICE_ACCOUNT_KEY_FILE))) {
       console.log('WARNING: The configured service account takes precedence over OAuth when the bot starts. Remove GDRIVE_SERVICE_ACCOUNT_KEY_FILE from .env to use this OAuth connection.');
@@ -89,7 +89,7 @@ async function main() {
       throw new Error('Drive verification failed. Check that the Drive API is enabled, your test user is authorized, and the configured parent folder is accessible. If the token expired, rerun the wizard and sign in again.');
     }
     console.log('Drive API check succeeded. This checks OAuth access, not an actual upload.');
-    console.log('Next: configure Telegram in Bot/.env, run npm start, enable a test chat, and verify a real upload in Drive.');
+    console.log('Next: configure Telegram in personal Bot/.env, run npm start, enable a test chat, and verify a real upload in Drive.');
     console.log('If your bot previously ran in mock mode, use a fresh DATABASE_PATH for the live test: fake folder IDs may be cached.');
   } finally {
     rl.close();

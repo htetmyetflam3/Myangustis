@@ -1,273 +1,136 @@
-# Telegram Automatic File Archiver to Google Drive
+# BotFather Telegram archiver
 
-A production-grade, continuous Node.js application built with **GramJS (MTProto)** and **Google Drive API** that automatically monitors incoming files and media in your personal Telegram account (private DMs and groups) and archives them into organized Google Drive folder hierarchies.
+This is a separate Telegram **bot account** that you can add to selected groups.
+The original personal-account MTProto app is now in [`../personal Bot`](../personal%20Bot/README.md).
+This bot can only receive what Telegram sends it. Normal bot chats require
+explicit opt-in. Optionally, it can archive files from the configured owner's
+Telegram Business private chats selected in Telegram Chat Automation. It cannot
+import historical messages from before the connection.
 
-Features an explicit **Selective Chat Whitelist Monitoring System** to ensure full control over which chats trigger uploads.
+**Privacy:** this initial version uses ONE Google Drive account for the entire
+bot instance, not separate Drive accounts per user. The Drive owner can access all
+files archived from enabled chats. Tell group members and get appropriate consent
+before enabling it. The bot can receive group messages even when archiving is off,
+but ignores attachments from disabled chats. Do not run this as a public
+multi-user Drive service: it has no per-user OAuth or isolation.
 
----
+## Set up
 
-## 🌟 Key Features
-
-1. **Personal Telegram Account Monitoring (MTProto)**
-   - Uses GramJS to listen to your personal inbox (Private DMs and Groups/Supergroups), unlike standard Telegram bot APIs which cannot access your user inbox.
-
-2. **Selective Chat Monitoring (Whitelist)**
-   - **Default: OFF**. Ignore all incoming messages until explicitly authorized.
-   - Interactive management commands: `/chats`, `/monitor`, `/unmonitor`, `/monitored`, `/groups`, `/status`.
-   - Preferences persist in SQLite.
-
-3. **Automatic Media & Document Classification**
-   - Automatically classifies incoming files into 5 target categories:
-     - 📁 **Documents**: PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX, TXT, ZIP, RAR, 7Z, CSV.
-     - 🖼️ **Images**: JPG, JPEG, PNG, GIF, WEBP, SVG, HEIC.
-     - 🎬 **Videos**: MP4, MOV, AVI, MKV, WEBM.
-     - 🎵 **Audio**: MP3, WAV, FLAC, AAC, OGG, M4A.
-     - 📦 **Other**: Any unclassified or custom file type.
-
-4. **Dynamic Google Drive Hierarchy**
+1. Install Node.js 22.13 or newer. In the repository root, install parser dependencies:
+   ```sh
+   npm install
+   cd 'personal Bot' && npm install && cd ..
+   cd Bot && npm install
    ```
-   Telegram Archive/
-   ├── Users/
-   │   ├── {telegram_user_id}/
-   │   │   ├── Documents/
-   │   │   ├── Images/
-   │   │   ├── Videos/
-   │   │   ├── Audio/
-   │   │   └── Other/
-   └── Groups/
-       ├── {group_id}/
-       │   ├── Documents/
-       │   ├── Images/
-       │   ├── Videos/
-       │   ├── Audio/
-       │   └── Other/
-   ```
+   The new bot reuses the personal app's local Drive, database, and parser modules;
+   both dependency installs and both directories are required.
+2. In Telegram, talk to **@BotFather**, use `/newbot`, and follow its instructions.
+   Copy the bot token privately. Use `/setprivacy` in BotFather and disable privacy
+   mode for this bot so it can receive ordinary group attachments. Follow Telegram's
+   instructions if you need to remove and re-add it after changing privacy mode.
+3. From `Bot/`, create a config file if one does not exist:
+   `test -e .env || cp .env.example .env`, then run `chmod 600 .env`.
+   An existing `.env` may be from the old personal app; back it up first.
+   Edit it with `nano .env` and set `TELEGRAM_BOT_TOKEN`. Never send your token to
+   anyone. Do not run both this bot and another instance with the same token.
+4. From `Bot/`, run `npm run identify`, then open your new bot in Telegram and send
+   `/start` privately. The script replies with your numeric Telegram user ID and
+   prints it in the terminal. Put this number in `BOT_OPERATOR_IDS` in `.env`.
+   Multiple trusted operators can be comma-separated. Run identify only while the
+   main bot is stopped; it consumes pending updates. In groups, an operator must
+   also be a group admin to change archiving. A non-operator cannot enable it.
+5. Configure Google Drive credentials in `Bot/.env`. If you already used the setup
+   wizard for the personal bot, privately copy the `GDRIVE_CLIENT_ID`,
+   `GDRIVE_CLIENT_SECRET`, `GDRIVE_REDIRECT_URI`, and `GDRIVE_REFRESH_TOKEN`
+   values from `personal Bot/.env` into `Bot/.env`. Alternatively run the wizard
+   from `personal Bot/` and copy those values. Do not copy the Telegram session.
+   This instance needs its own database; the default is `Bot/botfather-archive.db`.
+   Temporary files use the operating system temporary directory. Never paste credentials into chats or commit them.
+6. Run `npm start` from `Bot/`. Add the bot to the desired group, ensure a
+   configured operator is a group admin, then send `/archive_on` in that group.
+   For your own DM with the bot, use `/archive_on` there instead. Send a small
+   PDF as a new message and check Google Drive for the original and its text.
+   Use `/archive_status` or `/archive_off` in that same chat. The bot must stay
+   running. `/archive_off` does not delete existing uploads.
 
-5. **SQLite Persistence & Duplicate Prevention**
-   - Caches Google Drive folder IDs so folders are never duplicated.
-   - Caches message IDs per chat to prevent re-downloading or re-uploading identical messages.
-   - Stores full metadata logs of sender info, file sizes, MIME types, and Google Drive links.
+To test another group, repeat step 6 in that group. The bot ignores files from
+chats where archiving was not enabled. If removed from a group, it disables that
+chat when it receives the removal update. Commands are restricted to configured
+operators, and group membership is checked with Telegram each time.
 
-6. **Myangustis Parser: PDF/DOCX → .txt on Google Drive**
-   - Incoming `.pdf` (and optionally `.docx`) files are converted to plain text with the in-repo **B.Parser** (`B.Parser/index.js` → `convert()`).
-   - The `.txt` is uploaded to Google Drive separately, in the same `Telegram Archive/…/Documents/` folder, as `<original name>.txt`.
-   - The original file is still archived as before. If the Parser fails, the original archive is kept and the row records `conversion_status = 'failed'` plus the error.
-   - Configure with `PARSER_CONVERT_EXTENSIONS` (default `pdf`; use e.g. `pdf,docx`; leave empty to disable).
+## Telegram Business: your own selected private chats
 
----
+This is an optional **single-owner** feature using the one configured Drive account.
+It is disabled until `BUSINESS_OWNER_ID` is set. Other people's Business connections
+are ignored, even if they add this bot. It is not per-user Drive integration.
 
-## 📋 Technical Requirements
+1. Complete steps 1–5 above. Turn on Business/Secretary Mode for your existing bot
+   in @BotFather. The bot must have permission to receive the Business connection.
+2. Use `npm run identify` while the main bot is stopped to get **your own** numeric
+   Telegram user ID. In `Bot/.env`, set both `BOT_OPERATOR_IDS` and
+   `BUSINESS_OWNER_ID` to that ID. Do not put the bot username or the chat ID there.
+   Keep your existing Google Drive credentials; do not share the `.env` file.
+3. Run `npm start` from `Bot/`. In Telegram Business → Chatbots / Chat Automation,
+   connect the bot by username and choose **only the private chats** you wish it to
+   access. When `BUSINESS_OWNER_ID` is set, files Telegram delivers from those chats
+   are automatically archived; `/archive_on` is not required and is not used in
+   business chats. This includes any supported new attachment Telegram delivers,
+   potentially including messages sent by the owner. Don't select chats unless you
+   intend their files to go to this Drive. Tell other participants as appropriate.
+4. Send a new small PDF in a selected chat and check the bot logs and Google Drive.
+   Files are placed under `Telegram Archive/Users/business_.../Documents/` (the
+   folder ID contains a connection-scoped encoding, not a contact name). A PDF gets
+   a text file if conversion succeeds. The bot does **not** reply in business chats.
+5. To stop, remove/pause the connection or change selected chats in Telegram, or
+   clear `BUSINESS_OWNER_ID` and restart the process. Files already uploaded remain
+   in Drive. Telegram only supplies updates while permitted; queued or in-progress
+   files may still complete when chat selections change. This implementation checks
+   the connection owner and enabled state with Telegram before downloading and again
+   before uploading, but Telegram does not expose the selected-chat list in that
+   check. Stop the process to halt immediately and review Drive afterward.
 
-- **Runtime**: Node.js 22+ (ESM module system; the Parser requires `>=22.13`)
-- **Telegram Integration**: GramJS (`telegram`)
-- **Google Drive Storage**: `googleapis` (OAuth 2.0 or Service Account)
-- **Database**: SQLite (`better-sqlite3`)
-- **Text conversion**: Myangustis Parser at `../B.Parser` (repository root `npm install`)
+The bot ignores edited and deleted business messages; deleting a Telegram message
+will not delete an archived Drive file. It handles new updates only and does not
+backfill old messages. Business failures are logged, not sent into private chats.
+Updates are processed sequentially and are not durably queued; outages, permission
+changes, download limits and processing failures can cause missed files. Verify
+uploads and resend a new file if needed. See the main app's 20 MiB download limit.
 
-> **Two halves live in this folder.** The real archiver is the Node app (`index.js` + `lib/`).
-> `src/index.ts` + `public/index.html` + `wrangler.json` are a Cloudflare Worker demo dashboard that
-> serves a simulated UI only (no Telegram or Drive calls); it is not used by `npm start`.
+## Limits and operation
 
----
+- Telegram's hosted Bot API limits `getFile` downloads to 20 MB. This bot enforces
+  a 20 MiB maximum, including while streaming, and reports oversized files. Telegram
+  may enforce a smaller limit. No large-file workaround is included.
+- PDF conversion is enabled by default; set `PARSER_CONVERT_EXTENSIONS=pdf,docx`
+  for DOCX or empty to disable. An original upload is recorded before conversion;
+  conversion failure does not delete it. Files are processed sequentially.
+- File content is sent to the configured Drive account and may be processed by the
+  parser. File names and metadata are stored in SQLite; temporary downloads are
+  deleted after processing. Back up and protect the database and `.env`.
+- Drive configuration is required: the new bot refuses mock mode. Loading credentials
+  does not prove they work; verify a real upload. If a Drive upload fails, the bot
+  reports a failure; resend the file to retry. A crash between an upload and the
+  SQLite record may create a duplicate on retry.
+- Use only one polling process per token, with no active webhook. If polling fails,
+  check for another instance or a configured webhook. If Google OAuth is in Testing,
+  refresh tokens may expire after seven days; reauthorize using the personal wizard
+  and privately copy the new token into this bot's `.env`.
+- This bot does not provide a web interface, per-user Drive setup, multi-tenant
+  access controls, historical message import, or production hosting automatically.
 
-## 🚀 Quick Setup & Installation
+## Migrating an existing installation
 
-### 1. Install Dependencies
-The bot lives inside the Myangustis repository (`Bot/`). The Parser conversion needs the
-repository-root dependencies (`fflate`, `@jspawn/qpdf-wasm`, …), so install both:
-```bash
-# from the repository root
-npm install
+The old tracked `Bot/` was renamed to `personal Bot/`. Git-ignored `.env`, SQLite
+files, service account files, and `node_modules` are not moved by Git. Before
+updating your checkout, stop the old app and securely back up those files. Move
+or copy them manually to `personal Bot/` if you want to keep using the personal
+app; then install its dependencies again. Keep the new bot's `.env` and database
+separate. Never overwrite either app's existing data without a backup.
 
-cd Bot
-npm install
-```
+## Tests
 
-### 2. Configure Environment Variables
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-
-Edit `.env` with your credentials (see `.env.example` for every option):
-```env
-TELEGRAM_API_ID=1234567
-TELEGRAM_API_HASH=0123456789abcdef0123456789abcdef
-# Optional: filled in after the first interactive login (see below)
-TELEGRAM_SESSION=
-
-# Google Drive OAuth (personal Drive)
-GDRIVE_CLIENT_ID=your_client_id.apps.googleusercontent.com
-GDRIVE_CLIENT_SECRET=your_client_secret
-GDRIVE_REDIRECT_URI=http://localhost:3000/oauth2callback
-# Run `npm run drive:auth` once; it saves GDRIVE_REFRESH_TOKEN here.
-GDRIVE_REFRESH_TOKEN=
-# Optional advanced alternative: service account JSON file
-# GDRIVE_SERVICE_ACCOUNT_KEY_FILE=./service-account.json
-
-# Myangustis Parser conversion (default pdf; empty string disables)
-# PARSER_CONVERT_EXTENSIONS=pdf,docx
-```
-
-For your personal Drive, run `npm run drive:auth` **once** from `Bot/` after setting the client ID and
-secret. It opens Google sign-in and saves the refresh token to `.env`. Normal launches only need `npm start`;
-Google refreshes its short-lived access token automatically. Without valid credentials, Drive is in mock mode
-and uploads are not real. If the Myangustis Parser is unavailable, original files are still archived.
-
----
-
-## 🔑 Telegram Setup Guide (API ID & Hash)
-
-1. Go to [https://my.telegram.org](https://my.telegram.org) and log in with your Telegram phone number.
-2. Select **API Development tools**.
-3. Create a new application (App title e.g., `PersonalFileArchiver`).
-4. Copy your `App api_id` and `App api_hash` into your `.env` file.
-5. To generate a session string, run `npm start` in a terminal with `TELEGRAM_SESSION` empty:
-   the bot asks for your phone number, the login code Telegram sends, and your 2FA password if set,
-   then prints a `TELEGRAM_SESSION=…` line to paste into `.env` (starts with `1`).
-   If the stored session is invalid the bot says so and exits; remove the value and run again to log in.
-
----
-
-## 📁 Google Drive Setup Guide
-
-For a step-by-step walkthrough, live-upload verification, and cloud VM notes, see [GOOGLE_DRIVE_SETUP.md](GOOGLE_DRIVE_SETUP.md).
-
-### Simple setup: connect your personal Google Drive once
-
-For a guided wizard, run `npm run drive:setup` from `Bot/` after installing dependencies.
-
-1. In Google Cloud Console, create/select a project and enable **Google Drive API**.
-2. In **Google Auth Platform → Audience**, add the Google account you will use as a **Test user** while the app is in Testing.
-3. Create a **Web application** OAuth client. Add this exact **Authorized redirect URI** (leave JavaScript origins blank):
-   `http://localhost:3000/oauth2callback`
-   If you already made a client for OAuth Playground, add this URI to it; you do not need Playground anymore.
-4. Put the OAuth client ID and secret in `Bot/.env` as `GDRIVE_CLIENT_ID` and `GDRIVE_CLIENT_SECRET`.
-5. From `Bot/`, run `npm run drive:auth` once. It opens Google sign-in; approve access with the same test-user account.
-   The command saves the refresh token to `.env` and exits. It does not need to run again on normal starts.
-   For a headless VPS, authorize on your computer, then securely copy `Bot/.env` to the server.
-6. Start the bot with `npm start`. It reuses the saved refresh token and refreshes access tokens automatically.
-
-If the app stays in Testing, Google may expire Drive refresh tokens after seven days; reauthorize if that happens.
-
-### Advanced alternative: service account
-
-For a server/shared-drive deployment, you can use a service account instead: enable the Drive API, create a JSON key,
-save it as `service-account.json` in `Bot/`, then set `GDRIVE_SERVICE_ACCOUNT_KEY_FILE=./service-account.json` in `.env`.
-The destination must be accessible to the service account; for a personal My Drive, OAuth above is usually simpler.
-
----
-
-## 🔁 What Happens to an Incoming File
-
-For every new message in a monitored chat that carries a document or photo (link previews are ignored):
-
-1. **Whitelist check** — chats not enabled with `/monitor` are ignored.
-2. **Duplicate check** — a message already archived is skipped (SQLite `archived_files` unique on chat + message).
-3. **Download** — the file is saved to `./temp/`.
-4. **Upload original** — sent to `Telegram Archive/{Users|Groups}/{id}/{Documents|Images|…}/` in Google Drive.
-5. **Parser conversion** (only when the extension is in `PARSER_CONVERT_EXTENSIONS`, default `pdf`):
-   `B.Parser` `convert()` turns the file into text; the `.txt` (same base name) is uploaded to the same
-   `Documents/` folder as a second file. The header records `# Source: <original name>` and page count.
-6. **Record** — the SQLite row stores the original upload plus `conversion_status`, `converted_txt_name`,
-   `converted_txt_file_id`, `converted_txt_folder_id`, `converted_txt_web_link`, `converted_pages`,
-   `conversion_error`. A conversion failure does not stop step 4 or lose the original.
-7. **Cleanup** — both temporary files are deleted.
-
-Converted `.txt` files land next to the original in `Documents/` — for example:
-```
-Telegram Archive/Users/123456/Documents/My Book.pdf
-Telegram Archive/Users/123456/Documents/My Book.txt
-```
-
----
-
-## 💬 Management Commands (In Telegram DM)
-
-Send these commands directly to yourself or in any private chat with the archiver running:
-
-Commands are accepted only from the account owner — messages you send yourself (`out = true`)
-or messages in your Saved Messages (chat id equals your own user id). Commands from other
-people in shared chats are ignored.
-
-- `/chats` — List recent private chats & groups with IDs and monitoring status.
-- `/monitor {chat_id}` — Enable file archiving for a specific private chat or group. IDs starting with `-100` are groups.
-- `/unmonitor {chat_id}` — Disable monitoring for a specific chat ID (keeps the stored name).
-- `/monitored` — Show all currently authorized monitored chats.
-- `/groups` — View group-specific monitoring preferences.
-- `/status` — View Telegram/Drive connection state, active chats, Parser conversion setting, and archived counts.
-
----
-
-## 🧪 Tests
-
-```bash
+```sh
 cd Bot && npm test
 ```
 
-Runs `node --test test/*.test.js`: classifier, local Google OAuth helper, Parser bridge (needs the repository-root
-`npm install`), the full listener flow against a fake GramJS client (a real sample PDF goes through
-`B.Parser` and a mocked Drive), and management commands.
-
----
-
-## 🐧 Linux Server Deployment (Systemd)
-
-To keep the application running continuously as a system daemon on Linux (Ubuntu/Debian):
-
-1. Create a service file:
-```bash
-sudo nano /etc/systemd/system/telegram-archiver.service
-```
-
-2. Add the following content:
-```ini
-[Unit]
-Description=Telegram Automatic File Archiver to Google Drive
-After=network.target
-
-[Service]
-Type=simple
-User=ubuntu
-WorkingDirectory=/home/ubuntu/telegram-gdrive-archiver
-ExecStart=/usr/bin/node index.js
-Restart=always
-RestartSec=10
-Environment=NODE_ENV=production
-
-[Install]
-WantedBy=multi-user.target
-```
-
-3. Enable and start service:
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable telegram-archiver
-sudo systemctl start telegram-archiver
-sudo systemctl status telegram-archiver
-```
-
----
-
-## 🐳 Docker Deployment
-
-```bash
-# Build Docker image
-docker build -t telegram-archiver .
-
-# Run container with environment file and database persistence
-docker run -d \
-  --name telegram-archiver \
-  --restart always \
-  --env-file .env \
-  -v $(pwd)/archive.db:/app/archive.db \
-  telegram-archiver
-```
-
----
-
-## 🔒 Security Best Practices
-
-- `.env` and `*.db` files are included in `.gitignore`.
-- Session strings and OAuth credentials are stored exclusively in environment variables or restricted file system locations.
-- Never commit session tokens or Google private keys to version control.
+Tests use fake Telegram and Drive clients; a live upload requires your own accounts.
