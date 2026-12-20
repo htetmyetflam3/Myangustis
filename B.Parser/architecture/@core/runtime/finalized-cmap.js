@@ -6,11 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { containsMyanmar, hasOnlyZawgyiFonts } from "../../@rule/detect.js";
-import { arrangeZawCodeOrder } from "../../@postprocess/beautify/zawcode-order.js";
-import { correctWorldWord, judgePageLines, selectPageDecision } from "../../@rule/judgement.js";
-import { cleanupText, orderText } from "../../@postprocess/beautify/clean.js";
-import { preserveRegionalRuns } from "../../@rule/unicode-evidence.js";
+import { containsMyanmar, hasOnlyZawgyiFonts, hasOnlyUnicodeFonts } from "../../@rule/detect.js";
+import { arrangeZawCodeOrder, zawcodeSlotCandidate } from "../../@postprocess/beautify/zawcode-order.js";
+import { arrangeLegacyOrder } from "../../@rule/legacy-order.js";
+import {
+  correctWorldWord, judgePageLines, selectPageDecision, ZAWCODE_MIN_SLOTS,
+} from "../../@rule/judgement.js";
+import { normalizePhase2, orderText } from "../../@postprocess/beautify/clean.js";
 import { Rabbit, createRabbitStream } from "../../@rule/rabbit.js";
 import { StreamingReplace } from "../../@helper/stream-replace.js";
 
@@ -159,38 +161,41 @@ export function normalizePageToFile(chunks, { directory, normalize } = {}) {
   }
 }
 
-export const orderUnicodeText = (text) => preserveRegionalRuns(text, orderText);
-export const cleanupUnicodeText = (text) => preserveRegionalRuns(text, cleanupText);
+// Stage 1 ordering and the global phase-2 cleanup are deliberately separate.
+// Regional-run protection was removed from the parser pipeline: these valid
+// extension characters still pass through the same normalization rules as
+// every other lane, while stage 1 remains the only pre-base ordering pass.
+export const orderUnicodeText = (text) => orderText(text);
+export const cleanupUnicodeText = (text) => normalizePhase2(text);
 
-const FINAL_UNICODE_DECISIONS = new Set([
-  "aligned", "zawcode", "unaligned-unicode",
-]);
-
-// finishPageToFile() chooses the page lane and, for Rabbit/ZawCode pages,
-// writes that conversion to the page spool. This is the single output-side
-// Parser ordering/cleanup step for a finalized page. The streamed writer may
-// run Engine character normalization immediately before it in the same spool
-// pass; this step then puts the Parser's syllable-slot order last. Unicode
-// lanes get that ordering (and cleanup when requested); retained/unknown
-// lanes are left as supplied with their warnings. Rabbit pages are already
-// converted by finishPageToFile(); like every rule-applied layer they get
-// clean.js as follow-up here - ordering, then cleanup.
+// finishPageToFile() chooses the page lane and applies its stage-1 rule.
+// The finalized-page step is only the global phase-2 normalization that
+// follows it. In particular, it must not move prebase vowels a second time:
+// pass-through, legacy, unknown and OCR text all receive the same cleanup.
 export function convertFinalizedPageText(text, page = {}, applyCleanup = true) {
   const raw = String(text ?? "");
-  const decision = page?.decision;
-  // Every beautify rule layer gets clean.js as its follow-up here,
-  // then the page is finished: the Rabbit conversion and the ZawCode
-  // swap both land on ordering first, then cleanup - no rule-applied
-  // layer is exempt, and cleanup never runs on unordered text.
-  if (decision === "rabbit") {
-    const ordered = orderUnicodeText(raw);
-    return applyCleanup ? cleanupUnicodeText(ordered) : ordered;
-  }
-  const unicodeLane = FINAL_UNICODE_DECISIONS.has(decision)
-    || (!decision && page?.category === "UNICODE");
-  if (!unicodeLane) return raw;
-  const ordered = orderUnicodeText(raw);
-  return applyCleanup ? cleanupUnicodeText(ordered) : ordered;
+  return applyCleanup ? cleanupUnicodeText(raw) : raw;
+}
+
+const SPLIT_MARK_SPACE = /(?<=[\u1000-\u109f]) +(?=[\u103b\u103c\u103d\u103e\u1031\u102d\u102e\u102f\u1030\u1032\u102c\u102b\u1036\u103a\u1037\u1038])/gu;
+
+// PDF text fragments can put a literal extraction space between a Myanmar
+// base and its dependent mark. For a registered Unicode face that is a broken
+// glyph run, not evidence of a word boundary.
+export function joinSplitMarkSpaces(text) {
+  return String(text ?? "").replace(SPLIT_MARK_SPACE, "");
+}
+
+function unicodeSpacingStore(store, enabled) {
+  if (!enabled) return store;
+  return {
+    *lines() {
+      for (const line of store.lines()) {
+        const [x, y, size, text, ...rest] = line;
+        yield [x, y, size, joinSplitMarkSpaces(text), ...rest];
+      }
+    },
+  };
 }
 
 // Decide once for the entire page, but make the decision in passes over the
@@ -203,19 +208,25 @@ export function convertFinalizedPageText(text, page = {}, applyCleanup = true) {
 // blanket second ordering pass behind this finish.
 export function finishPageToFile(store, {
   directory, parsingPath, sourceEncoding = "auto", fontKinds = new Set(),
-  fontNames = new Set(),
+  fontNames = new Set(), unicodeFont = null, legacyLayout = null,
 } = {}) {
+  const unicodeFontPage = unicodeFont ?? hasOnlyUnicodeFonts(fontNames);
+  const pageStore = unicodeSpacingStore(store, unicodeFontPage && sourceEncoding !== "zawgyi-one");
   function* pageTexts() {
-    for (const [, , , text] of store.lines()) yield text;
+    for (const [, , , text] of pageStore.lines()) yield text;
   }
   // ZawCode is a codepage call: on a Zawgyi codepage page the beautify
   // swapping rule is not offered as a candidate, so shared visual-order
   // slots cannot reroute a Zawgyi page into the ZawCode lane.
   const zawgyiCodepage = hasOnlyZawgyiFonts(fontNames);
   const judgment = judgePageLines(pageTexts(),
-    zawgyiCodepage ? (line) => line : arrangeZawCodeOrder);
+    zawgyiCodepage ? (line) => line : zawcodeSlotCandidate);
   const { originalHasText, count } = judgment;
-  let decision = selectPageDecision(judgment, parsingPath, { zawgyiCodepage });
+  const unicodeZawcode = unicodeFontPage && sourceEncoding !== "zawgyi-one"
+    && !judgment.aligned && judgment.candidateSlots >= ZAWCODE_MIN_SLOTS;
+  const decision = unicodeZawcode
+    ? "zawcode"
+    : selectPageDecision(judgment, parsingPath, { zawgyiCodepage });
   const worldEvidence = sourceEncoding !== "unicode" && decision === "rabbit";
 
   const id = randomUUID();
@@ -234,30 +245,20 @@ export function finishPageToFile(store, {
     };
     const writeOriginal = ({ transform = (text) => text } = {}) => {
       let first = true;
-      for (const [, , , text] of store.lines()) {
+      for (const [, , , text] of pageStore.lines()) {
         if (!first) write("\n");
         first = false;
         write(correctWorldWord(transform(text), worldEvidence));
       }
     };
-    // Legacy pages are written as decoded, then given the one shared
-    // ordering (orderUnicodeText) every lane gets at page finish. There
-    // is no legacy-specific reorder rule: extraction only decodes.
-    const writePlain = () => {
-      let first = true;
-      for (const [, , , text] of store.lines()) {
-        if (!first) write("\n");
-        first = false;
-        write(text);
-      }
-    };
-
     if (decision === "legacy") {
+      // The code page, not a subset number or a lane opinion, selects the
+      // plain WinInnwa/Ayar slots or the ZawCode compound case.
       let first = true;
-      for (const [, , , text] of store.lines()) {
+      for (const [, , , text] of pageStore.lines()) {
         if (!first) write("\n");
         first = false;
-        write(orderUnicodeText(text));
+        write(arrangeLegacyOrder(text, { layout: legacyLayout }));
       }
     } else if (decision === "rabbit") {
       // The conversion writes straight out. Nothing is receipted or
@@ -270,7 +271,7 @@ export function finishPageToFile(store, {
       };
       const rabbit = createRabbitStream(output, { preserveSpaces: true });
       let first = true;
-      for (const [, , , text] of store.lines()) {
+      for (const [, , , text] of pageStore.lines()) {
         const chunk = first ? text : `\n${text}`;
         first = false;
         rabbit.push(chunk);

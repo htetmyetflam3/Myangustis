@@ -8,7 +8,7 @@ import { arrangeZawCodeOrder, orderZawCodePages } from "../../B.Parser/architect
 import { repairFromScanVerdict as beautifyFromScanVerdict } from "../../B.Parser/architecture/@postprocess/beautify/zawcode-order.js";
 import { scanText } from "../../B.Parser/architecture/@postprocess/init.js";
 import { selectPageDecision as choosePageParser, normalizePageLines } from "../../B.Parser/architecture/@rule/judgement.js";
-import { markOrderAligned } from "../../B.Parser/architecture/@rule/mm-score.js";
+import { markOrderAligned, spaceBrokenMarks } from "../../B.Parser/architecture/@rule/mm-score.js";
 import { normalizeOutputText } from "../../B.Parser/architecture/@rule/judgement.js";
 import {
   convertFinalizedPageText, finishPageToFile, normalizePageToFile,
@@ -231,12 +231,15 @@ test("existing scan repair still fixes tokens without an ordering pattern", asyn
   assert.equal(result[0].lines[0][3], result[0].text);
 });
 
-test("Unicode mark order ignores spaces and accepts canonical asat order", () => {
+test("Unicode mark order treats separators as run boundaries and accepts canonical asat order", () => {
+  assert.equal(spaceBrokenMarks("က ိ"), 1);
   assert.equal(markOrderAligned("ပြည့်"), true);
   assert.equal(markOrderAligned("ပြည့်"), true);
   assert.equal(markOrderAligned("က ျ ေ း"), true);
-  assert.equal(markOrderAligned("ကိ ျ"), false);
-  assert.equal(markOrderAligned("ေ က"), false);
+  assert.equal(spaceBrokenMarks("က ျ ေ း"), 3);
+  assert.equal(markOrderAligned("ကိ ျ"), true);
+  assert.equal(markOrderAligned("ေ က"), true);
+  assert.equal(markOrderAligned("ကိေ"), false);
 });
 
 test("the lane decision ignores U+200B without trimming non-ZawCode text", { skip: "pinned to the pre-restructure detector/Manager pipeline: the assertion describes behaviour the flattened chain no longer produces (see CHANGELOG.md)" }, async () => {
@@ -285,20 +288,22 @@ test("the lane decision ignores U+200B without trimming non-ZawCode text", { ski
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("finalized Unicode pages get Parser ordering without reopening the lane decision", () => {
+test("finalized pages apply phase-2 cleanup without reopening stage-1 ordering", () => {
   const unicode = { decision: "unaligned-unicode", category: "UNICODE" };
-  assert.equal(convertFinalizedPageText("ေနွး", unicode, false), "နွေး");
+  assert.equal(convertFinalizedPageText("ေနွး", unicode, false), "ေနွး");
+  assert.equal(convertFinalizedPageText("ေနွး", unicode, true), "ေနွး");
   assert.equal(
     convertFinalizedPageText(" \u103C\u103D\u1001\u102D", unicode, false),
-    " \u1001\u103C\u103D\u102D",
+    " \u103C\u103D\u1001\u102D",
   );
   assert.equal(
     convertFinalizedPageText("ေနွး", { decision: "unaligned-unknown", category: "UNKNOWN" }, true),
     "ေနွး",
   );
+  const rabbitStageOne = Rabbit.zg2uni("ေနွး", { preserveSpaces: true });
   assert.equal(
-    convertFinalizedPageText("ေနွး", { decision: "rabbit", category: "ZAWGYI" }, true),
-    "နွေး",
+    convertFinalizedPageText(rabbitStageOne, { decision: "rabbit", category: "ZAWGYI" }, true),
+    rabbitStageOne,
   );
 });
 

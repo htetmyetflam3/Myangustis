@@ -26,6 +26,12 @@ const RELATIONSHIP_URIS = new Set([
 ]);
 export const DOCUMENT_XML = "word/document.xml";
 
+const IMAGE_MARKER = /\uE000OCR-[0-9a-f-]{36}-\d+\uE001/gu;
+
+export function stripImageMarkers(text) {
+  return String(text ?? "").replace(IMAGE_MARKER, "");
+}
+
 
 const HEADER_RE = /^word\/header\d*\.xml$/;
 const FOOTER_RE = /^word\/footer\d*\.xml$/;

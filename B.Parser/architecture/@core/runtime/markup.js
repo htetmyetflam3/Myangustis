@@ -1,11 +1,11 @@
 /*
-(runtime/markup) The parsed result's shape: one marked-up string per
-page. Parsing converts geometry and font evidence into this string
-once, then coordinates are dropped - nothing downstream preserves
-layout boundaries. Marks: <b> bold, <i> italic, <h1>/<h2> heading
+(runtime/markup) The legacy parsed result's marked-string view: one
+string per page. Parsing converts geometry and font evidence into this
+string once; buildPageRecords separately retains the source geometry for
+positioned writers. Marks: <b> bold, <i> italic, <h1>/<h2> heading
 (by font-size jump), \n line break, \n\n paragraph break. Content
-escapes: & < > become &amp; &lt; &gt;. Writers render this string;
-they never see coordinates.
+escapes: & < > become &amp; &lt; &gt;. The markup writer renders this
+string; the layout writer consumes pageRecords instead.
 */
 
 export function escapeMarkupText(text) {

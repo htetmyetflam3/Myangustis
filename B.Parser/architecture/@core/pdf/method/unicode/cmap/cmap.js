@@ -11,8 +11,49 @@ export const IDENTITY = Symbol("IDENTITY");
 // A Map that IS the identity lane: code in, same code out.
 export class CmapIdentityMap extends Map {}
 
-const UNI_NAME_RE = /^uni([0-9A-Fa-f]{4,6})$/;
+// Unicode's "Other" category includes controls, format characters,
+// surrogates, private-use code points, and unassigned code points. Glyph IDs
+// are evidence about a font program, not necessarily PDF text; keeping these
+// values can turn a subset font's private-use slot into garbage text.
+export function isCategoryC(ch) {
+  return /^\p{C}$/u.test(ch);
+}
+
+function isSurrogate(codePoint) {
+  return codePoint >= 0xd800 && codePoint <= 0xdfff;
+}
+
+function asLatin1String(data) {
+  if (typeof data === "string") return data;
+  if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
+    return Buffer.from(data).toString("latin1");
+  }
+  if (data instanceof ArrayBuffer) return Buffer.from(new Uint8Array(data)).toString("latin1");
+  return String(data ?? "");
+}
+
+const UNI_NAME_RE = /^uni([0-9A-Fa-f]{4,6}|(?:[0-9A-Fa-f]{4}){2,})$/;
 const U_NAME_RE = /^u([0-9A-Fa-f]{4,6})$/;
+
+function utf16HexToString(hex) {
+  if (hex.length % 4 !== 0) return null;
+  let out = "";
+  for (let i = 0; i < hex.length; i += 4) {
+    const unit = Number.parseInt(hex.slice(i, i + 4), 16);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (i + 4 >= hex.length) return null;
+      const low = Number.parseInt(hex.slice(i + 4, i + 8), 16);
+      if (low < 0xdc00 || low > 0xdfff) return null;
+      out += String.fromCodePoint(0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00));
+      i += 4;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return null;
+    } else {
+      out += String.fromCharCode(unit);
+    }
+  }
+  return out;
+}
 
 export function glyphNameToUnicode(name) {
   if (!name || name === ".notdef") return null;
@@ -21,11 +62,13 @@ export function glyphNameToUnicode(name) {
   let m = UNI_NAME_RE.exec(name);
   if (m) {
     const hex = m[1];
-    let out = "";
-    for (let i = 0; i < hex.length; i += 4) {
-      out += pyChr(Number.parseInt(hex.slice(i, i + 4), 16));
+    // Five- and six-digit forms are Unicode scalar values. Longer uniXXXX
+    // names contain UTF-16BE code units (including valid surrogate pairs).
+    if (hex.length === 5 || hex.length === 6) {
+      const cp = Number.parseInt(hex, 16);
+      return cp <= 0x10ffff && !isSurrogate(cp) ? pyChr(cp) : null;
     }
-    return out;
+    return utf16HexToString(hex);
   }
   m = U_NAME_RE.exec(name);
   if (m) {
@@ -109,6 +152,7 @@ export class CMapEncoding {
   }
 
   * iterCodes(data) {
+    data = asLatin1String(data);
     const lengths = this.codeLengths();
     for (let i = 0; i < data.length;) {
       let matched = false;
@@ -200,7 +244,15 @@ export function mapCode(codeToUni, cid) {
     }
     return null;
   }
-  return typeof v === "number" ? pyChr(v) : v;
+  if (typeof v === "number") {
+    if (!Number.isInteger(v) || v < 0 || v > 0x10ffff || isSurrogate(v)) return null;
+    const ch = pyChr(v);
+    return isCategoryC(ch) ? null : ch;
+  }
+  // String values come from an explicit PDF /ToUnicode mapping. They are
+  // authoritative even when the PDF deliberately maps to a private-use or
+  // control character; only numeric glyph evidence is filtered above.
+  return v;
 }
 export function usableToUnicode(mapping) {
   if (!mapping || !mapping.size) return null;

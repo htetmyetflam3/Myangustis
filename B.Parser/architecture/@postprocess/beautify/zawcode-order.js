@@ -45,7 +45,7 @@ function isEngineBase(ch) {
 // judgement.js); this function by itself detects nothing.
 // Index each line once. Position 0 is the unchanged character immediately
 // before a pattern (or a virtual boundary at the start of a line).
-export function arrangeZawCodeOrder(text) {
+export function arrangeZawCodeOrder(text, { prebaseVowelSlot = true } = {}) {
   if (typeof text !== "string") throw new TypeError("Expected text");
   // The caller applies this result only in the ZawCode lane; comparisons use a copy.
   // Zero-width space is removed when swapping positions - in this
@@ -102,7 +102,7 @@ export function arrangeZawCodeOrder(text) {
         i += 2;
         continue;
       }
-      if (current === E && isEngineBase(next)) {
+      if (prebaseVowelSlot && current === E && isEngineBase(next)) {
         out.push(next, E);
         i += 2;
         continue;
@@ -113,6 +113,13 @@ export function arrangeZawCodeOrder(text) {
     i += 1;
   }
   return out.join("");
+}
+
+// Evidence uses every slot except the ordinary E+base swap. That swap is also
+// present in correctly ordered Unicode, so it cannot vote for ZawCode before
+// the page has been judged; it is applied only after the lane is selected.
+export function zawcodeSlotCandidate(text) {
+  return arrangeZawCodeOrder(text, { prebaseVowelSlot: false });
 }
 
 // Arrange only after a ZawCode scan verdict. Output normalization happens

@@ -63,3 +63,20 @@ test('convertToText runs the Myangustis Parser and writes a .txt with the source
   assert.match(body, /^# Source: My Book\.pdf/);
   assert.match(body, /^# Pages: 100/m);
 });
+
+test('convertToText converts DOCX through the updated parser', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-docx-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { ZipStreamWriter } = await import('../../B.Parser/architecture/@core/docx/zip.js');
+  const input = path.join(dir, 'upload.docx');
+  const zip = new ZipStreamWriter(input);
+  await zip.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  await zip.writestr('word/document.xml', '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello from the bot</w:t></w:r></w:p></w:body></w:document>');
+  await zip.close();
+
+  const result = await convertToText(input, 'Notes.docx', path.join(dir, 'out'));
+  assert.equal(result.txtFilename, 'Notes.txt');
+  assert.equal(result.from, 'docx');
+  assert.equal(result.to, 'txt');
+  assert.match(fs.readFileSync(result.txtPath, 'utf8'), /Hello from the bot/);
+});
