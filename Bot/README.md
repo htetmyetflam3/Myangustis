@@ -131,6 +131,8 @@ and uploads are not real. If the Myangustis Parser is unavailable, original file
 
 ## 📁 Google Drive Setup Guide
 
+For a step-by-step walkthrough, live-upload verification, and cloud VM notes, see [GOOGLE_DRIVE_SETUP.md](GOOGLE_DRIVE_SETUP.md).
+
 ### Simple setup: connect your personal Google Drive once
 
 1. In Google Cloud Console, create/select a project and enable **Google Drive API**.
