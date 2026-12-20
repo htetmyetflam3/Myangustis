@@ -303,12 +303,7 @@ function swapUtf16BE(raw) {
 }
 
 const BFCHAR_RE = /beginbfchar([\s\S]*?)endbfchar/g;
-const BFCHAR_PAIR_RE = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
 const BFRANGE_RE = /beginbfrange([\s\S]*?)endbfrange/g;
-const BFRANGE_SCALAR_RE = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
-const BFRANGE_ARRAY_RE = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([\s\S]*?)\]/g;
-const HEX_TOKEN_RE = /<([0-9A-Fa-f]+)>/g;
-const BRACKET_SPAN_RE = /\[[\s\S]*?\]/g;
 
 
 
@@ -329,14 +324,25 @@ const BRACKET_SPAN_RE = /\[[\s\S]*?\]/g;
 
 
 
-const CMAP_TOKEN_RE = /<([0-9A-Fa-f]*)>|\[([\s\S]*?)\]/g;
+// Tokenize entries instead of running independent scalar and array regexes
+// over a whole bfrange block. Hex strings inside an array are destinations,
+// not new scalar-range operands. Comments are ignored as PDF CMap syntax does.
+const CMAP_TOKEN_RE = /<([0-9A-Fa-f]+)>|(\[|\])|%[^\r\n]*/g;
 
 function* cmapTokens(body) {
   CMAP_TOKEN_RE.lastIndex = 0;
   let m;
   while ((m = CMAP_TOKEN_RE.exec(body)) !== null) {
-    yield m[1] !== undefined ? { hex: m[1] } : { array: m[2] };
+    if (m[1] !== undefined) yield { hex: m[1] };
+    else if (m[2]) yield { bracket: m[2] };
   }
+}
+
+function closingBracket(tokens, start) {
+  for (let i = start + 1; i < tokens.length; i += 1) {
+    if (tokens[i].bracket === "]") return i;
+  }
+  return -1;
 }
 
 
@@ -408,60 +414,71 @@ export function parseToUnicodeStream(data) {
 
   BFRANGE_RE.lastIndex = 0;
   while ((m = BFRANGE_RE.exec(text)) !== null) {
-    let lo = null;
-    let hi = null;
-    let width = null;
-    for (const tok of cmapTokens(m[1])) {
-      if (lo === null) {
-        if (tok.hex && tok.hex.length <= 8 && tok.hex.length % 2 === 0) {
-          lo = parseInt(tok.hex, 16);
-          width = tok.hex.length / 2;
-        }
+    const tokens = [...cmapTokens(m[1])];
+    let i = 0;
+    while (i < tokens.length) {
+      // Never interpret hex values inside an array as a new entry. Valid
+      // arrays are consumed as the destination of the preceding lo/hi pair.
+      if (tokens[i].bracket === "[") {
+        const end = closingBracket(tokens, i);
+        if (end < 0) break;
+        i = end + 1;
         continue;
       }
-      if (hi === null) {
-        if (tok.hex && tok.hex.length === width * 2) hi = parseInt(tok.hex, 16);
-        else lo = null;
+      if (tokens[i].hex === undefined || tokens[i + 1]?.hex === undefined
+          || tokens[i + 2] === undefined) {
+        i += 1;
         continue;
       }
-      if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo
-          || hi - lo + 1 > MAX_BFRANGE_CODES) {
-        lo = null;
-        hi = null;
+
+      const loHex = tokens[i].hex;
+      const hiHex = tokens[i + 1].hex;
+      const destination = tokens[i + 2];
+      const validShape = loHex.length <= 8 && loHex.length % 2 === 0
+        && hiHex.length === loHex.length;
+      const lo = validShape ? Number.parseInt(loHex, 16) : NaN;
+      const hi = validShape ? Number.parseInt(hiHex, 16) : NaN;
+      const validRange = validShape && Number.isSafeInteger(lo) && Number.isSafeInteger(hi)
+        && hi >= lo && hi - lo + 1 <= MAX_BFRANGE_CODES;
+
+      if (destination.hex !== undefined) {
+        if (validRange) {
+          const width = loHex.length / 2;
+          const raw = destination.hex.length % 2 === 0
+            ? destination.hex : `${destination.hex}0`;
+          const bytes = fromHexStrict(raw);
+          for (let code = lo; code <= hi; code += 1) {
+            if (!put(code, utf16beBytesToStr(bytes), width)) return mapping;
+            if (code < hi && !incrementBigEndian(bytes)) break;
+          }
+        }
+        i += 3;
         continue;
       }
-      if (tok.array !== undefined) {
-        const items = [];
-        HEX_TOKEN_RE.lastIndex = 0;
-        let q;
-        while ((q = HEX_TOKEN_RE.exec(tok.array)) !== null) items.push(q[1]);
-        let i = 0;
-        for (let code = lo; code <= hi; code += 1, i += 1) {
-          if (i >= items.length) break;
-          if (!put(code, utf16beToStr(items[i]), width)) return mapping;
+
+      if (destination.bracket === "[") {
+        const end = closingBracket(tokens, i + 2);
+        // A malformed array has no reliable entry boundary. Stop rather than
+        // interpreting its contents as scalar ranges.
+        if (end < 0) break;
+        if (validRange) {
+          const items = [];
+          for (let j = i + 3; j < end; j += 1) {
+            if (tokens[j].hex !== undefined) items.push(tokens[j].hex);
+          }
+          const width = loHex.length / 2;
+          let offset = 0;
+          for (let code = lo; code <= hi && offset < items.length; code += 1, offset += 1) {
+            if (!put(code, utf16beToStr(items[offset]), width)) return mapping;
+          }
         }
-      } else {
-        if (!Number.isSafeInteger(lo) || !Number.isSafeInteger(hi) || hi < lo
-            || hi - lo + 1 > MAX_BFRANGE_CODES) {
-          lo = null;
-          hi = null;
-          continue;
-        }
-
-
-
-
-
-
-        const raw = tok.hex.length % 2 === 0 ? tok.hex : `${tok.hex}0`;
-        const destination = fromHexStrict(raw);
-        for (let code = lo; code <= hi; code += 1) {
-          if (!put(code, utf16beBytesToStr(destination), width)) return mapping;
-          if (code < hi && !incrementBigEndian(destination)) break;
-        }
+        i = end + 1;
+        continue;
       }
-      lo = null;
-      hi = null;
+
+      // Skip a malformed entry without allowing its remaining tokens to be
+      // mistaken for a new range.
+      i += destination.bracket === "[" ? 1 : 3;
     }
   }
   return mapping;

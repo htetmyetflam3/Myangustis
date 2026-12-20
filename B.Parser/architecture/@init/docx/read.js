@@ -13,10 +13,13 @@ import fs from "node:fs";
 import { collectA } from "../../@entry/helper/collect.js";
 import { validateDocxFile } from "../../@entry/helper/validator.js";
 
-export async function prepareDocx(metadata, object) {
+export async function prepareDocx(metadata, object, { onScratch = () => {} } = {}) {
   // 1) collect.js = write tmp
   let landed = null;
-  for await (const item of collectA(object)) landed = item;
+  for await (const item of collectA(object)) {
+    if (item.path) onScratch(item.path);
+    landed = item;
+  }
   if (!landed) throw new TypeError("prepareDocx: empty input");
   // 2) validator - judge the package on disk, destroy it if it fails
   if (!validateDocxFile(landed.path).valid) {

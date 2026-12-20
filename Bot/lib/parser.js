@@ -13,6 +13,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { randomUUID } from 'node:crypto';
 
 const PARSER_ENTRY = fileURLToPath(new URL('../../B.Parser/index.js', import.meta.url));
 
@@ -88,11 +89,12 @@ export async function convertToText(inputPath, originalFilename, outputDir) {
   const sourceName = originalFilename || fallbackName;
   const baseName = path.basename(sourceName).replace(/\.[^.]+$/, '') || 'document';
   const txtFilename = `${baseName}.txt`;
-  const txtPath = path.join(outputDir, `${Date.now()}_${txtFilename}`);
+  const txtPath = path.join(outputDir, `${randomUUID()}_${txtFilename}`);
 
   const result = await convert(
     { bytes: fs.createReadStream(inputPath), filename: sourceName },
-    txtPath
+    txtPath,
+    { includeText: false }
   );
 
   return {

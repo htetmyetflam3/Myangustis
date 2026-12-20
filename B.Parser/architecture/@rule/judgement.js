@@ -12,7 +12,8 @@ deleted normalize.js; it judges nothing and selects nothing.
 import { containsMyanmar, isUnicodeFont } from "./detect.js";
 import { isLegacyFontName, normaliseFontName } from "../@core/pdf/method/legacy/codepage-names.js";
 import { PDF_PARSING_PATHS } from "../@core/pdf/method/decoder.js";
-import { markOrderAligned, scoreText } from "./mm-score.js";
+import { markOrderAligned, scoreText, spaceBrokenMarks } from "./mm-score.js";
+import { numberInWordSites } from "./legacy-order.js";
 
 const LATIN_LIKE = /^[\x20-\xff\p{Script=Latin}\p{Number}\p{Punctuation}\p{Symbol}\s]+$/u;
 const PAGE_NUMBER = /^(?:[0-9]{1,4}|(?:page\s*[|:#-]?\s*[0-9]{1,4}\s*)+)$/iu;
@@ -92,6 +93,8 @@ export function judgePageLines(lines, swapCandidate) {
   let candidateChanged = false;
   let candidateAligned = true;
   let candidateSlots = 0;
+  let spaceBroken = 0;
+  let homoglyphSites = 0;
   let count = 0;
   let rawScoreTotal = 0;
   let rawMarks = 0;
@@ -100,12 +103,16 @@ export function judgePageLines(lines, swapCandidate) {
   for (const text of lines) {
     count += 1;
     const inspected = String(text ?? "");
+    homoglyphSites += numberInWordSites(inspected).length;
     originalHasText ||= Boolean(inspected.trim());
     hasMyanmar ||= containsMyanmar(inspected);
-    aligned &&= markOrderAligned(inspected);
+    const lineAligned = markOrderAligned(inspected);
+    aligned &&= lineAligned;
+    spaceBroken += spaceBrokenMarks(inspected);
     const candidate = swapCandidate(inspected);
-    candidateChanged ||= candidate !== inspected;
-    if (candidate !== inspected) {
+    const lineChanged = candidate !== inspected;
+    candidateChanged ||= lineChanged;
+    if (lineChanged) {
       // Slots the swapping rule touched on this line, counted as the
       // character positions it rearranged (one slot touches at most
       // five). The ZawCode call needs more than one slot - see
@@ -115,14 +122,14 @@ export function judgePageLines(lines, swapCandidate) {
       const n = Math.max(before.length, after.length);
       for (let i = 0; i < n; i += 1) if (before[i] !== after[i]) candidateSlots += 1;
     }
-    candidateAligned &&= markOrderAligned(candidate);
+    candidateAligned &&= lineChanged ? markOrderAligned(candidate) : lineAligned;
     if (inspected) {
       // Mm-score judges the readings exactly as emitted - no reordering
       // first, or a crossed page would score as if already fixed.
       const rawReading = scoreText(inspected);
       rawScoreTotal += rawReading.score * rawReading.marks;
       rawMarks += rawReading.marks;
-      const candidateReading = scoreText(candidate);
+      const candidateReading = lineChanged ? scoreText(candidate) : rawReading;
       candidateScoreTotal += candidateReading.score * candidateReading.marks;
       candidateMarks += candidateReading.marks;
     }
@@ -134,6 +141,8 @@ export function judgePageLines(lines, swapCandidate) {
     candidateChanged,
     candidateAligned,
     candidateSlots,
+    spaceBroken,
+    homoglyphSites,
     count,
     rawScore: rawMarks ? rawScoreTotal / rawMarks : 0,
     candidateScore: candidateMarks ? candidateScoreTotal / candidateMarks : 0,
@@ -156,7 +165,7 @@ export function judgePageLines(lines, swapCandidate) {
 // Zawgyi (or stray) reading. The call needs more than one slot's
 // worth of matches on the page (one slot touches at most five
 // character positions).
-const ZAWCODE_MIN_SLOTS = 6;
+export const ZAWCODE_MIN_SLOTS = 6;
 
 // The cmap lane parsed the page as Zawgyi-One by default and emitted it;
 // the legacy lane decoded its page from a legacy codepage (WinInnwa,
@@ -184,12 +193,20 @@ const ZAWCODE_MIN_SLOTS = 6;
 // lane downstream (beautify, clean and repair all trust this call),
 // and do not tune these rules per book - a book-specific handling
 // is an instruction, not parser behaviour.
-export function selectPageDecision(judgment, parsingPath, { zawgyiCodepage = false } = {}) {
-  if (!judgment.hasMyanmar) return parsingPath === "legacy" ? "legacy" : "aligned";
-  if (!zawgyiCodepage && judgment.candidateSlots >= ZAWCODE_MIN_SLOTS) return "zawcode";
+export function selectPageDecision(judgment, parsingPath, options = {}) {
+  const zawgyiCodepage = typeof options === "boolean" ? options : options?.zawgyiCodepage === true;
+  // Alignment is evidence, not a conversion rule. An already aligned reading
+  // passes through before either visual-order candidate is considered.
+  if (!judgment.hasMyanmar) return parsingPath === "legacy" ? "legacy" : "pass-through";
+  if (judgment.aligned) return "pass-through";
   if (parsingPath === "legacy") return "legacy";
-  if (!judgment.aligned) return "rabbit";
-  return "aligned";
+  // A stranded mark is a spacing fault, not a ZawCode slot signature. The
+  // registered-Unicode-font finisher may override this with stronger slot
+  // evidence after inspecting the same pack.
+  if (!zawgyiCodepage && !judgment.spaceBroken && judgment.candidateSlots >= ZAWCODE_MIN_SLOTS) {
+    return "zawcode";
+  }
+  return "rabbit";
 }
 
 // Lane decision from the outside-stream instructions alone: a page takes
@@ -246,7 +263,7 @@ export function instructionLane(pageInstruction, sourceEncoding) {
 
 // The Unicode-lane decisions, for consumers eligibility checks (the PDF
 // stream's beautify gate asks this instead of keeping its own copy).
-export const UNICODE_LANE_DECISIONS = new Set(["aligned", "zawcode", "unaligned-unicode"]);
+export const UNICODE_LANE_DECISIONS = new Set(["pass-through", "zawcode", "unaligned-unicode"]);
 
 export function isUnicodeLaneDecision(decision, category) {
   return UNICODE_LANE_DECISIONS.has(decision) || category === "UNICODE";
