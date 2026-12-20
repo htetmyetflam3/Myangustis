@@ -95,9 +95,6 @@ test("the shipped 100-page sample parses through the Parser door", async (t) => 
   const prepared = await InitInput({ path: sample }, "owner");
   const parsed = await parseDecoding({ kind: prepared.kind, source: prepared.path, filename: "sample.pdf" });
   assert.equal(parsed.pages.length, 100);
-  assert.equal(parsed.pageRecords.length, 100);
-  assert.ok(parsed.pageRecords[0].lines.length > 0);
-  assert.deepEqual(parsed.pageRecords[0].wh, [612, 792]);
   assert.equal(parsed.counts.ZAWGYI, 100);
   // One marked-up string per page (not a record object).
   const text = parsed.pages.join("\n");

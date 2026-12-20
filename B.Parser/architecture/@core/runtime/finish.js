@@ -90,7 +90,6 @@ export function adviseParserMiddleChain(api) {
 const orderZawgyi = (text) => orderText(Rabbit.zg2uni(text));
 
 import { markedTextToMarkup, pageToMarkup, textToMarkup } from "./markup.js";
-import { stripMarkup } from "../../@output/helper/markup.js";
 
 export function cleanupFor(cat, text) {
   // clean.js is the follow-up to every beautify rule layer: a ZAWGYI
@@ -273,33 +272,24 @@ export function collectChanges(reports) {
 }
 
 
-export function buildPageRecords(job, applyCleanup = true) {
-  adviseParserMiddleChain("buildPageRecords");
-  // Python's finishing contract returns self-contained page records. Keep
-  // those records (including PDF geometry) and derive the historical JS
-  // marked-string array from them for compatibility with existing callers.
+export function buildFinalPages(job, applyCleanup) {
+  adviseParserMiddleChain("buildFinalPages");
+  // The parsed result: one marked-up string per page. Coordinates are
+  // consumed here (line/paragraph breaks, headings) and dropped - no
+  // page record leaving parse carries lines or page dimensions.
   const out = [];
   const len = Math.min(job.pages.length, job.reports.length);
   for (let i = 0; i < len; i += 1) {
     const pg = job.pages[i] ?? {};
     const rep = job.reports[i] ?? {};
-    const hasLayout = Array.isArray(pg.lines);
     if (job.kind === "pdf" && pg._ocrSupplied) {
       // OCR replaces only page text. Keep the original geometry for markup,
       // then apply the same global phase-2 cleanup to the OCR text itself.
       const text = applyCleanup ? cleanPage(pg.text ?? "") : (pg.text ?? "");
-      const marked = pageToMarkup({ ...pg, text });
-      out.push({
-        text: stripMarkup(marked),
-        marked,
-        ...(hasLayout ? { lines: pg.lines } : {}),
-        ...(pg.wh !== undefined ? { wh: pg.wh } : {}),
-        ...(pg.hasImg !== undefined ? { hasImg: pg.hasImg } : {}),
-        ...(pg.images !== undefined ? { images: pg.images } : {}),
-      });
+      out.push(pageToMarkup({ ...pg, text }));
       continue;
     }
-    const cleaned = applyCleanup && rep.clean !== null && rep.clean !== undefined;
+    const cleaned = applyCleanup && rep.clean != null;
     const text = cleaned ? rep.clean : (pg.text ?? rep.base ?? "");
     let lines = pg.lines;
     if (cleaned && Array.isArray(lines)) {
@@ -310,68 +300,9 @@ export function buildPageRecords(job, applyCleanup = true) {
         return converted;
       });
     }
-    const hasRenderedLayout = Array.isArray(lines) && lines.length > 0;
-    const marked = hasRenderedLayout
+    out.push(Array.isArray(lines) && lines.length
       ? pageToMarkup({ ...pg, text, lines })
-      : pg.marked ? markedTextToMarkup(text) : textToMarkup(text);
-    const record = {
-      // Text-only pages use the same plain-text representation as Python;
-      // positioned pages retain their final text and geometry separately.
-      text: hasLayout ? text : stripMarkup(marked),
-      marked,
-      ...(hasLayout ? { lines } : {}),
-      ...(pg.wh !== undefined ? { wh: pg.wh } : {}),
-      ...(pg.hasImg !== undefined ? { hasImg: pg.hasImg } : {}),
-      ...(pg.images !== undefined ? { images: pg.images } : {}),
-      ...(pg.parsingPath !== undefined ? { parsingPath: pg.parsingPath } : {}),
-    };
-    out.push(record);
+      : pg.marked ? markedTextToMarkup(text) : textToMarkup(text));
   }
   return out;
-}
-
-export function buildFinalPages(job, applyCleanup = false) {
-  return buildPageRecords(job, applyCleanup).map((page) => page.marked);
-}
-
-// Build the plain-text API body without metadata banners or page markers.
-// DOCX paragraphs use a single newline; PDF/image pages use a blank line.
-export function buildContent(job, {
-  kind = null, finishedPages = null, applyCleanup = true,
-} = {}) {
-  const selectedKind = String(kind || job?.kind || "pdf").toLowerCase();
-  const separator = selectedKind === "docx" ? "\n" : "\n\n";
-  const sourcePages = Array.isArray(job?.pages) ? job.pages : [];
-  const reports = Array.isArray(job?.reports) ? job.reports : [];
-  let records = finishedPages;
-  if ((records === null || records === undefined)
-    && (selectedKind === "docx"
-      || (selectedKind === "pdf" && sourcePages.some((page) => page?._ocrSupplied)))) {
-    records = buildPageRecords(job, applyCleanup);
-  }
-  const parts = [];
-  const len = Math.min(sourcePages.length, reports.length);
-  for (let i = 0; i < len; i += 1) {
-    const page = sourcePages[i] ?? {};
-    const report = reports[i] ?? {};
-    if (records && (selectedKind === "docx" || page?._ocrSupplied)) {
-      parts.push(String(records[i]?.text ?? ""));
-    } else if (applyCleanup && report.clean !== null && report.clean !== undefined) {
-      parts.push(String(report.clean));
-    } else {
-      parts.push(String(page.text ?? ""));
-    }
-  }
-  return parts.join(separator);
-}
-
-// Python's finalize_job boundary: return a self-contained job with final page
-// records and its plain-text content, while leaving reports/metadata available.
-export function finalizeJob(job, { applyCleanup = true } = {}) {
-  const pages = buildPageRecords(job, applyCleanup);
-  return {
-    ...job,
-    content: buildContent(job, { finishedPages: pages, applyCleanup }),
-    pages,
-  };
 }
