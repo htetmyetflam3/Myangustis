@@ -1,11 +1,13 @@
 /*
-(output/docx) DOCX output writers. The markup writer streams the shared
-marked-up page representation; the layout writer is the Python-compatible
-positioned representation for PDF page records. Both stream
-word/document.xml into the zip rather than holding a whole book.
+(output/docx) The DOCX output module: render finished pages into a
+DOCX file. Pages arrive as marked-up strings (one per page);
+paragraphs, headings and bold/italic runs come from the markup,
+never from preserved layout. Streams word/document.xml into the
+zip as it goes - member bytes are generated, not held. Shared
+helpers in ../helper/.
 */
 import { BURMESE_FONTS, DEFAULT_BURMESE_KEY } from "../helper/output-fonts.js";
-import { parseMarkup, stripMarkup } from "../helper/markup.js";
+import { parseMarkup } from "../helper/markup.js";
 import { ZipStreamWriter } from "../../@core/docx/zip.js";
 import { pyRound } from "../../@helper/pylib.js";
 
@@ -68,87 +70,20 @@ const RELS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 const DOC_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
   + '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>';
 
-function markedPage(page) {
-  if (typeof page === "string") return page;
-  return String(page?.marked ?? page?.text ?? "");
-}
-
-function finiteNumber(value, fallback) {
-  if (value === null || value === undefined) return fallback;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : fallback;
-}
-
-function layoutPage(page) {
-  if (typeof page === "string") return { text: stripMarkup(page), lines: [], wh: null, hasImg: false };
-  const record = page ?? {};
-  return {
-    text: record.text === undefined || record.text === null
-      ? stripMarkup(markedPage(record))
-      : String(record.text),
-    lines: Array.isArray(record.lines) ? record.lines : [],
-    wh: Array.isArray(record.wh) && record.wh.length >= 2 ? record.wh : null,
-    hasImg: Boolean(record.hasImg ?? record.has_img),
-  };
-}
-
-function lineValues(line) {
-  if (Array.isArray(line)) return line;
-  return [line?.x, line?.y, line?.size, line?.text, line?.font];
-}
-
-// Python's exact-layout paragraph: x is a left indent, y is converted from
-// PDF bottom-up coordinates to a cumulative top-down spacing value.
-function layoutPara(xTw, beforeTw, size, text) {
-  const safeSize = finiteNumber(size, 11);
-  const half = Math.max(1, pyRound(safeSize * 2));
-  const lineTw = Math.max(1, pyRound(safeSize * LH * TWIPS));
-  const bm = hasMyanmar(text) ? BURMESE_DOCX_NAME : "Anonymous Pro";
-  const rpr = `<w:rPr><w:rFonts w:ascii="Anonymous Pro" w:hAnsi="Anonymous Pro" `
-    + `w:cs="${bm}"/><w:sz w:val="${half}"/><w:szCs w:val="${half}"/></w:rPr>`;
-  const ppr = `<w:pPr><w:spacing w:before="${Math.max(0, pyRound(beforeTw))}" w:after="0" `
-    + `w:line="${lineTw}" w:lineRule="exact"/>`
-    + `<w:ind w:left="${Math.max(0, pyRound(xTw))}" w:right="0" w:firstLine="0"/>`
-    + `<w:jc w:val="left"/></w:pPr>`;
-  return `<w:p>${ppr}<w:r>${rpr}<w:t xml:space="preserve">${esc(text)}</w:t></w:r></w:p>`;
-}
-
-function layoutPageXml(page, isLast) {
-  const record = layoutPage(page);
-  const wPt = finiteNumber(record.wh?.[0], 612.0);
-  const hPt = finiteNumber(record.wh?.[1], 792.0);
-  const chunk = [];
-  if (record.lines.length) {
-    let prevBase = null;
-    let prevH = 0.0;
-    for (const line of record.lines) {
-      const [x, y, size, text] = lineValues(line);
-      const value = String(text ?? "");
-      if (!value) continue;
-      const safeSize = finiteNumber(size, 11);
-      const baseTop = hPt - finiteNumber(y, 0);
-      const before = prevBase === null
-        ? Math.max(0.0, baseTop - safeSize)
-        : Math.max(0.0, baseTop - prevBase - prevH);
-      prevBase = baseTop;
-      prevH = safeSize * LH;
-      chunk.push(layoutPara(finiteNumber(x, 0) * TWIPS, before * TWIPS, safeSize, value));
+export async function writeDocxMarkup(outPath, markedPages, pageCount = markedPages.length) {
+  async function* body() {
+    yield DOC_HEAD;
+    let i = 0;
+    for await (const marked of markedPages) {
+      for (const block of parseMarkup(marked)) yield paraXml(block);
+      i += 1;
+      if (i < pageCount) yield '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
     }
-  } else if (record.text) {
-    // DOCX and OCR records have no source geometry. Flow their text rather
-    // than emitting an empty page, matching Python's layout fallback.
-    for (const line of record.text.split("\n")) {
-      chunk.push(line ? layoutPara(0.0, 0.0, 11.0, line) : "<w:p/>");
-    }
-  } else if (record.hasImg) {
-    chunk.push(layoutPara(20 * TWIPS, 20 * TWIPS, 10, "[image-only page]"));
+    if (i !== pageCount) throw new Error("Page count changed while writing DOCX");
+    yield sectPr(612.0, 792.0);
+    yield "</w:body></w:document>";
   }
-  if (!isLast) chunk.push(`<w:p><w:pPr>${sectPr(wPt, hPt)}</w:pPr></w:p>`);
-  else chunk.push(sectPr(wPt, hPt));
-  return chunk.join("");
-}
 
-async function writeZip(outPath, body) {
   const zip = new ZipStreamWriter(outPath);
   try {
     await zip.writestr("[Content_Types].xml", CONTENT_TYPES);
@@ -159,40 +94,4 @@ async function writeZip(outPath, body) {
     zip.abort();
   }
   return outPath;
-}
-
-export async function writeDocxMarkup(outPath, markedPages, pageCount = markedPages.length) {
-  async function* body() {
-    yield DOC_HEAD;
-    let i = 0;
-    for await (const marked of markedPages) {
-      for (const block of parseMarkup(markedPage(marked))) yield paraXml(block);
-      i += 1;
-      if (i < pageCount) yield '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
-    }
-    if (i !== pageCount) throw new Error("Page count changed while writing DOCX");
-    yield sectPr(612.0, 792.0);
-    yield "</w:body></w:document>";
-  }
-  return writeZip(outPath, body);
-}
-
-// Positioned DOCX counterpart of Python's _write_docx_layout. Each page gets
-// its own section size and each extracted line keeps its source coordinates.
-export async function writeDocxLayout(outPath, pages, pageCount = pages.length) {
-  if (!Number.isInteger(pageCount) || pageCount < 0) {
-    throw new TypeError("writeDocxLayout: a non-negative page count is required");
-  }
-  async function* body() {
-    yield DOC_HEAD;
-    let i = 0;
-    for await (const page of pages) {
-      yield layoutPageXml(page, i === pageCount - 1);
-      i += 1;
-    }
-    if (i !== pageCount) throw new Error("Page count changed while writing DOCX layout");
-    if (i === 0) yield sectPr(612.0, 792.0);
-    yield "</w:body></w:document>";
-  }
-  return writeZip(outPath, body);
 }
