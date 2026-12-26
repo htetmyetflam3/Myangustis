@@ -48,10 +48,20 @@ ToUnicode or Differences and their selected legacy layout.
 
 Composite fonts (``/Type0``):
 
-  1. the font's OWN ``/ToUnicode`` map (same trust rule),
-  2. CID -> GID through ``/CIDToGIDMap``, then the reversed ``cmap`` of the
-     font's OWN embedded program,
+  1. CID -> GID through ``/CIDToGIDMap``, then the reversed ``cmap`` of the
+     font's OWN embedded program. A glyph the program itself names is that
+     character; nothing else may overrule it,
+  2. the font's OWN ``/ToUnicode`` map (same trust rule) — used for glyphs the
+     program does not name, i.e. pre-shaped ligature glyphs that are GSUB
+     output rather than cmap entries,
   3. ``[XXXX]`` placeholder. Production never uses another font's mapping.
+
+The order matters. A ``/ToUnicode`` table is written from the producer's
+*string*, so on shaped text it can describe characters that were never drawn
+(one dot-below glyph reported as ``U+102D U+102F``) or contradict the program
+outright (a ``ခ`` glyph reported as ``ြ ေ``). Trusting it first corrupted every
+mark in the page; trusting the program first is what the ``font-cmap`` lane
+name has always promised.
 
 Code widths come from the ``/Encoding`` CMap (``/Identity-H`` and embedded CMap
 streams: ``codespacerange`` + ``cidrange`` / ``cidchar``), never assumed.
@@ -1460,7 +1470,7 @@ class FontDecoder:
                  "family_attempts", "family_short", "family_samples", "family_sample_sources",
                  "family_probe_pages_asked", "family_probe_pages_failed",
                  "family_probe_zeroed_for_few_marks",
-                 "font_legacy_code_page", "confirmed_raw_runs", "encoding_has_differences", "selected_legacy", "unicode_cid_legacy", "conflicting_space_map", "padded_simple_to_unicode", "visual_unicode_glyphs", "_space_gids",
+                 "font_legacy_code_page", "confirmed_raw_runs", "encoding_has_differences", "selected_legacy", "unicode_cid_legacy", "conflicting_space_map", "font_cmap_wins", "padded_simple_to_unicode", "visual_unicode_glyphs", "_space_gids",
                  "_bridge_page_cache", "program_sha256", "_unresolved_legacy")
 
     def __init__(self, name, subtype="", base_font="", is_cid=False, cmap=None,
@@ -1501,6 +1511,32 @@ class FontDecoder:
         self.unicode_cid_legacy = (self.doc.kind == 'legacy' and is_cid and
             len(values) >= 8 and mm >= 4 and
             mm * 2 >= len(values) and spaces * 2 < len(values))
+        # A /ToUnicode table is generated from the producer's *string*, so on
+        # shaped text it can name characters that were never drawn: a lone
+        # dot-below reported as ``U+102D U+102F``, a ``ခ`` reported as ``ြ ေ``,
+        # or a letter blanked to a space. When it contradicts the embedded
+        # program often enough the program wins for every glyph it names (see
+        # ``_own_cmap_unicode``). A couple of stray contradictions is NOT
+        # enough: a table that is otherwise right must keep decoding the page,
+        # which is what ``test_few_contradictions_do_not_replace_valid_tounicode``
+        # guards.
+        self.font_cmap_wins = False
+        if self.doc.kind == 'font' and is_cid and values and self.own_gids:
+            direct = getattr(self.own_gids, 'direct', self.own_gids)
+            if isinstance(direct, dict):
+                compared = contradictory = 0
+                for width, entries in (getattr(to_unicode, 'by_width', None)
+                                       or {2: to_unicode}).items():
+                    for code, value in entries.items():
+                        gid = self.gid_for(self.cmap.cid_for(code, width))
+                        own = (map_code(direct, gid)
+                               if direct.get(gid) is not None else None)
+                        if not contains_myanmar(own):
+                            continue
+                        compared += 1
+                        contradictory += value != own
+                self.font_cmap_wins = bool(compared >= 4 and contradictory >= 4
+                                           and contradictory / len(values) >= .08)
         self.conflicting_space_map = False
         if self.doc.kind == 'font' and is_cid and values:
             direct = getattr(self.own_gids, 'direct', self.own_gids)
@@ -1751,6 +1787,41 @@ class FontDecoder:
             out.append(hit)
         return "".join(out)
 
+    def _own_cmap_unicode(self, code, cid):
+        """The embedded program's own codepoint for this glyph, when it has one.
+
+        The font program is the authority on what its OWN glyphs are: a glyph
+        the program maps to ``uni1037`` is the dot below, whatever a
+        ``/ToUnicode`` table claims. Producer-generated ToUnicode maps are
+        regularly wrong for shaped text — they describe the *string* the
+        producer wanted, not the glyph that was drawn, which is how a lone dot
+        below becomes ``U+102D U+102F`` or a ``ခ`` becomes ``ြ ေ``.
+
+        Pre-shaped ligature glyphs have no cmap entry at all (they are GSUB
+        output, and ``resolve_shaped_glyphs`` only recovers the programs that
+        ship the rules). Those stay ``None`` here and keep using /ToUnicode,
+        because it is the only evidence left. Glyph ids whose cmap entry is
+        ambiguous, or that resolve to control/private-use code points left over
+        from subsetting, are also skipped.
+        """
+        if (self.doc.kind != 'font' or self.doc.key_kind != 'gid' or not self.own_gids
+                or not self.font_cmap_wins):
+            return None
+        gid = self.gid_for(code if cid is None else cid)
+        if gid in getattr(self.own_gids, 'ambiguous', set()):
+            return None
+        direct = getattr(self.own_gids, 'direct', None)
+        cp = (direct if isinstance(direct, dict) else self.own_gids).get(gid)
+        if cp is None:
+            return None
+        own = map_code({gid: cp}, gid)
+        if not own or not contains_myanmar(own):
+            # Latin, digits and punctuation already decode correctly through
+            # /ToUnicode. Subset programs re-index those glyph ids freely, so
+            # their cmap is only trustworthy for the script this parser reads.
+            return None
+        return own
+
     def _doc_lookup(self, key, cid=None):
         """Document-level map lookup, own-font glyph map first."""
         if self.doc.map is IDENTITY:
@@ -1792,6 +1863,13 @@ class FontDecoder:
             confirmed = self.confirmed_raw_runs['bytes'].get(code)
             if confirmed is not None:
                 return self._observe_lane(confirmed, "legacy")
+        own_hit = self._own_cmap_unicode(code, cid)
+        if own_hit is not None:
+            # The font program says this glyph IS this character. That is
+            # stronger evidence than the document's /ToUnicode table, which is
+            # generated text-side and is wrong often enough to matter (see
+            # ``_own_cmap_unicode``).
+            return self._observe_lane(own_hit, 'unicode')
         tu = self._trusted_tounicode
         tu_hit = (self._to_unicode_for_code(tu, code, width or (2 if self.is_cid else 1))
                   if tu is not None else None)

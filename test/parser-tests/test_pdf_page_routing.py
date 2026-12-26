@@ -268,6 +268,24 @@ class PageRoutingTests(unittest.TestCase):
         out, _ = pages(simple_page_pdf({'F':10}, content, fonts=fonts))
         self.assertEqual(out[0]['text'], ' ပ')
 
+    def test_font_cmap_wins_when_tounicode_contradicts_it(self):
+        # A producer-generated /ToUnicode describes the string the producer
+        # meant, not the glyph it drew. On a shaped Myanmar page that is how a
+        # lone dot below is reported as U+102D U+102F (an "ို" nobody drew) and
+        # how whole letters get blanked to spaces. Once the table contradicts
+        # the embedded program this often, the program is the authority for
+        # every glyph it names.
+        cmap = {0x1000: 1, 0x1001: 2, 0x1004: 3, 0x1005: 4, 0x1037: 5}
+        fonts = cid_font(10, cmap, b'/ToUnicode 14 0 R')
+        fonts[14] = (b'<< >>', tounicode([(b'0001', b'102D102F'),
+                                          (b'0002', b'0020'),
+                                          (b'0003', b'103A'),
+                                          (b'0004', b'1015'),
+                                          (b'0005', b'1000')]))
+        content = b'BT /F 12 Tf 1 0 0 1 10 700 Tm <00010002000300040005> Tj ET'
+        out, _ = pages(simple_page_pdf({'F':10}, content, fonts=fonts))
+        self.assertEqual(out[0]['text'], '\u1000\u1001\u1004\u1005\u1037')
+
     def test_unresolved_family_remains_visible(self):
         font = FontDecoder('F', base_font='WWinPonnya', doc=DocumentDecoding('font'))
         self.assertEqual(font.decode(b'abc'), '[61][62][63]')
