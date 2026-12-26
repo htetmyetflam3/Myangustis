@@ -106,20 +106,26 @@ def finish_pdf_page(text, *, parsing_path='font-cmap', zawgyi_codepage=False,
         raise ValueError('Unknown parsing path')
     if source_encoding not in ('auto', 'unicode', 'zawgyi-one'):
         raise ValueError('Unknown source encoding')
-    if unicode_font and source_encoding != 'zawgyi-one':
+    unicode_face = unicode_font and source_encoding != 'zawgyi-one'
+    if unicode_face:
         # Burmese marks cannot begin a new syllable. A literal extraction space
         # immediately before one is a broken glyph run, not a word separator.
         text = _SPLIT_MARK_SPACE.sub('', text)
     swap = (lambda value: value) if zawgyi_codepage else zawcode_slot_candidate
     evidence = judgement.judge_page_lines(text.split('\n'), swap)
-    unicode_zawcode = (unicode_font and source_encoding != 'zawgyi-one'
-                       and not evidence['aligned']
-                       and evidence['candidateSlots'] >= judgement.ZAWCODE_MIN_SLOTS)
-    if unicode_zawcode:
-        # ``spaceBroken`` can be inflated by PDF text fragments that draw marks
-        # separately. A registered Unicode face plus enough changed slots is
-        # stronger evidence for ZawCode than that layout-only signal.
-        decision = 'zawcode'
+    if unicode_face and parsing_path == 'font-cmap' and not zawgyi_codepage:
+        # A registered Unicode face decoded through its own table is Unicode
+        # by construction: the character set is never in question, only the
+        # mark ORDER of the page. ``aligned`` pages read as themselves;
+        # unaligned pages are ZawCode-typed (the swap is the only ordering
+        # rule left, and is a no-op on text it does not recognise), so the
+        # slot COUNT never votes here -- it exists to stop a Zawgyi reading
+        # from claiming a page with no font evidence, and this page has font
+        # evidence. Rabbit needs a Zawgyi face or a declared Zawgyi source,
+        # never merely an unaligned Unicode page. ``spaceBroken`` likewise
+        # stays out: it counts spacing faults that cleanup repairs, and a
+        # ZawCode call is not made by a spacing fault.
+        decision = 'pass-through' if evidence['aligned'] else 'zawcode'
     else:
         decision = judgement.select_page_decision(evidence, parsing_path, zawgyi_codepage)
     if decision == 'pass-through':
