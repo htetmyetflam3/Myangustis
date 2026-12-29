@@ -3,7 +3,7 @@ name = "myangustis-parser"
 version = "0.2.2"
 description = "Extract and normalize Burmese text from PDFs. Handles Zawgyi-encoded embedded fonts and non-standard Unicode substitutions."
 requires-python = ">=3.10"
-license = "MIT"
+license = "LicenseRef-Proprietary"  # terms: ../LICENSE
 authors = [
     {name = "Kaung Myat Thu", email = "htetmyet157@gmail.com"}
 ]
