@@ -97,3 +97,20 @@
 - Parser discovery: 329 tests, 7 previously recorded DOCX font-evidence and PDF page-routing subcase failures. Parser-chain guard: 5 passed. OCR script: 13 checks passed with a stub OCR backend.
 - Engine: 45 tests, 1 skipped; translation: 240 passed; scraper: 12 passed; shared: 15 tests, 1 skipped; tools: 28 passed.
 - A simple PDF and DOCX matched the reference JavaScript TXT output and shared output metadata; broader cross-language accuracy and performance were not verified. Full test setup additionally needed `pymupdf`, `resvg-py`, `fastparquet` and `python-dotenv`.
+
+## [Unreleased] - 2026-12-28
+
+### Fixed
+- `pip install -e .` works from the repository root. The root project gains a build section that links `myangustis_engine` and `myangustis_parser` from the checkout, plus the parser's `pillow` and `pypdfium2` dependencies; before, pip stopped on "Multiple top-level packages discovered in a flat-layout".
+- `C.Proofreading` and `D.Scraper` install and build with pip as dependency-only projects; before, the build stopped on "Unable to determine which files to ship inside the wheel".
+- `D.Scraper` declares the engine and parser it imports. `uv sync --package myangustis-scraper` and `uv run --project D.Scraper` now install both, so `engine_ready.py` passes in a fresh environment.
+- `B.Parser` no longer declares the MIT licence. Its package metadata now says `LicenseRef-Proprietary`, in line with the repository `LICENSE`.
+
+### Changed
+- `B.Parser` writes its licence as an SPDX string and lists its `maps_data` folder, which clears the setuptools build warnings; the old licence table form loses support on 2027-02-18. The files in the wheel are unchanged.
+- With pip, a project that depends on the engine or parser needs them in the same command or already installed, for example `pip install -e A.Engine -e B.Parser`: they are not on PyPI and pip does not read the uv workspace.
+
+### Test record
+- Parser-chain guard: 5 passed. Parser discovery: 330 tests, the same 7 previously recorded DOCX font-evidence and PDF page-routing subcase failures. OCR script: 13 checks passed with a stub OCR backend.
+- Engine: 45 tests, 1 skipped and 1 error: `test_koka_entry_removed_from_source_runtime_and_tree` reads `secret/master.json`, which is not in the repository; the base commit fails the same way in a clean checkout. Translation: 240 passed; scraper: 12 passed; shared: 15 tests, 1 skipped; tools: 28 passed.
+- This change gives the same result for every test as the base commit, both in the uv `--all-packages` environment and in one made by `pip install -e .`. Installs were checked in fresh environments with pip 23.0.1, pip 26.3.1 and uv 0.14.0 on Python 3.11 only. Full test setup additionally needed `pymupdf`, `resvg-py`, `fastparquet` and `python-dotenv`.
